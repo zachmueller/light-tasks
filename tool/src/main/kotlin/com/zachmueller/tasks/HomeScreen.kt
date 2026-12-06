@@ -1,139 +1,203 @@
 package com.zachmueller.tasks
 
-import android.util.Log
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewModelScope
+import androidx.compose.ui.text.style.TextAlign
 import com.thelightphone.sdk.InitialScreen
-import com.thelightphone.sdk.LightFileShare
 import com.thelightphone.sdk.LightScreen
-import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
-import com.thelightphone.sdk.SimpleLightScreen
-import com.thelightphone.sdk.callRemoteServiceMethod
-import com.thelightphone.sdk.ui.LightIcon
+import com.thelightphone.sdk.textentry.LightTextEditResult
+import com.thelightphone.sdk.ui.LightBarButton
+import com.thelightphone.sdk.ui.LightBottomBar
+import com.thelightphone.sdk.ui.LightFullscreenModal
 import com.thelightphone.sdk.ui.LightIcons
+import com.thelightphone.sdk.ui.LightScrollView
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
 import com.thelightphone.sdk.ui.LightThemeTokens
-import com.thelightphone.sdk.ui.lightClickable
-import com.thelightphone.sdk.shared.LightServiceMethod
-import com.thelightphone.sdk.shared.error
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
+import com.thelightphone.sdk.ui.LightTopBar
+import com.thelightphone.sdk.ui.LightTopBarCenter
+import com.thelightphone.sdk.ui.gridUnitsAsDp
 
-class HomeScreenViewModel(
-    private val fileShare: LightFileShare
-) : LightViewModel<Unit>() {
+@InitialScreen
+class HomeScreen(sealedActivity: SealedLightActivity) :
+    LightScreen<Unit, TasksViewModel>(sealedActivity) {
 
-    val ringtones = MutableStateFlow<List<String>>(emptyList())
-    val status = MutableStateFlow<String?>(null)
+    override val viewModelClass: Class<TasksViewModel>
+        get() = TasksViewModel::class.java
 
-    override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
-        super.onScreenShow(screen)
-        ringtones.value = fileShare.list("ringtones").map { it.name }
-    }
+    override fun createViewModel(): TasksViewModel = TasksViewModel(lightContext.dataStore)
 
-    fun selectRingtone(filename: String) {
-        val uri = fileShare.getUri("ringtones/$filename").toString()
-        viewModelScope.launch {
-            status.value = "Setting ringtone..."
-            val result = callRemoteServiceMethod(
-                LightServiceMethod.SetRingtone,
-                LightServiceMethod.SetRingtone.Request(type = 1, uri = uri)
-            )
-            status.value = result.error?.let {
-                Log.e("HomeScreen", "Unable to set ringtone, error code: ${it.code}")
-                "Unable to set ringtone!"
-            } ?: "Ringtone set: $filename"
+    @Composable
+    override fun Content() {
+        val themeColors by LightThemeController.colors.collectAsState()
+        val state by viewModel.uiState.collectAsState()
+
+        LaunchedEffect(Unit) {
+            viewModel.inputRequests.collect { request ->
+                when (request) {
+                    TextInputRequest.Token -> editText(
+                        title = "Todoist API Token",
+                        text = "",
+                        password = true,
+                        submitLabel = "SAVE",
+                        showBackButton = false,
+                    ) { result ->
+                        when (result) {
+                            is LightTextEditResult.Submitted -> viewModel.submitToken(result.text)
+                            // no token yet, so there's nothing to go back to
+                            else -> goBack()
+                        }
+                    }
+
+                    is TextInputRequest.AddTask -> editText(
+                        title = "Add Task",
+                        text = request.draft,
+                        singleLine = true,
+                        submitLabel = "ADD",
+                    ) { result ->
+                        if (result is LightTextEditResult.Submitted) viewModel.submitTask(result.text)
+                    }
+                }
+            }
+        }
+
+        LightTheme(colors = themeColors) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(LightThemeTokens.colors.background),
+            ) {
+                when (val mode = state.mode) {
+                    // the token editor is open over this, so there's nothing to show
+                    is TasksMode.TokenInput -> Unit
+                    is TasksMode.Loading -> CenteredMessage(title = "Tasks", message = "Loading…")
+                    is TasksMode.Upcoming -> UpcomingContent(
+                        sections = mode.sections,
+                        refreshing = state.refreshing,
+                        onAdd = viewModel::openAddTask,
+                    )
+                }
+
+                state.errorModal?.let { message ->
+                    LightFullscreenModal(
+                        message = message,
+                        onClose = viewModel::dismissError,
+                    )
+                }
+            }
         }
     }
 }
 
-@InitialScreen
-class HomeScreen(sealedActivity: SealedLightActivity) : LightScreen<Unit, HomeScreenViewModel>(sealedActivity) {
+@Composable
+private fun UpcomingContent(
+    sections: List<UpcomingSection>,
+    refreshing: Boolean,
+    onAdd: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        LightTopBar(
+            center = LightTopBarCenter.Text(if (refreshing) "Upcoming…" else "Upcoming"),
+            modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
+        )
 
-    override val viewModelClass: Class<HomeScreenViewModel>
-        get() = HomeScreenViewModel::class.java
-
-    override fun createViewModel(): HomeScreenViewModel {
-        return HomeScreenViewModel(lightContext.fileShare)
-    }
-
-    @Composable
-    override fun Content() {
-        val ringtones by viewModel.ringtones.collectAsState()
-        val status by viewModel.status.collectAsState()
-        val themeColors by LightThemeController.colors.collectAsState()
-
-        LightTheme(colors = themeColors) {
-            Column(
+        if (sections.isEmpty()) {
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(LightThemeTokens.colors.background)
-                    .padding(32.dp)
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 1f.gridUnitsAsDp()),
+                contentAlignment = Alignment.Center,
             ) {
                 LightText(
-                    text = "Ringtones",
-                    variant = LightTextVariant.Heading,
-                    modifier = Modifier.padding(bottom = 16.dp),
+                    text = "Nothing scheduled.\nAdd a task to get started.",
+                    variant = LightTextVariant.Copy,
+                    align = TextAlign.Center,
+                    lighten = true,
                 )
-
-                Row(modifier = Modifier.padding(bottom = 24.dp)) {
-                    LightIcon(
-                        icon = LightIcons.SETTINGS,
-                        modifier = Modifier
-                            .padding(end = 16.dp)
-                            .lightClickable { LightThemeController.toggle() },
-                    )
-                    LightIcon(icon = LightIcons.CALL, modifier = Modifier.padding(end = 16.dp))
-                    LightIcon(icon = LightIcons.SEARCH, modifier = Modifier.padding(end = 16.dp))
-                    LightIcon(icon = LightIcons.TOGGLE_STATE_ON)
-                }
-
-                status?.let {
+            }
+        } else {
+            LightScrollView(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(start = 1f.gridUnitsAsDp()),
+            ) {
+                sections.forEach { section ->
                     LightText(
-                        text = it,
+                        text = section.header.uppercase(),
                         variant = LightTextVariant.Detail,
                         lighten = true,
-                        modifier = Modifier.padding(bottom = 16.dp),
+                        modifier = Modifier.padding(
+                            top = 1f.gridUnitsAsDp(),
+                            bottom = 0.25f.gridUnitsAsDp(),
+                        ),
                     )
-                }
-
-                if (ringtones.isEmpty()) {
-                    LightText(
-                        text = "No ringtones found.",
-                        variant = LightTextVariant.Copy,
-                        lighten = true,
-                    )
-                } else {
-                    LazyColumn {
-                        items(ringtones) { filename ->
-                            LightText(
-                                text = filename,
-                                variant = LightTextVariant.Copy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .lightClickable { viewModel.selectRingtone(filename) }
-                                    .padding(vertical = 12.dp),
-                            )
-                        }
-                    }
+                    section.rows.forEach { row -> TaskRow(row) }
                 }
             }
+        }
+
+        LightBottomBar(
+            items = listOf(
+                LightBarButton.LightIcon(
+                    icon = LightIcons.ADD,
+                    onClick = onAdd,
+                    contentDescription = "Add task",
+                ),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun TaskRow(row: UpcomingRow) {
+    val label = buildString {
+        row.timeLabel?.let { append(it).append("  ") }
+        append(row.content)
+    }
+    LightText(
+        text = label,
+        variant = LightTextVariant.Copy,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 0.4f.gridUnitsAsDp()),
+    )
+}
+
+@Composable
+private fun CenteredMessage(title: String, message: String) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        LightTopBar(
+            center = LightTopBarCenter.Text(title),
+            modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 1f.gridUnitsAsDp()),
+            contentAlignment = Alignment.Center,
+        ) {
+            LightText(
+                text = message,
+                variant = LightTextVariant.Copy,
+                align = TextAlign.Center,
+                lighten = true,
+            )
         }
     }
 }

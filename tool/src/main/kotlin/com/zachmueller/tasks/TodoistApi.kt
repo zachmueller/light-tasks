@@ -1,0 +1,96 @@
+package com.zachmueller.tasks
+
+import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.request.parameter
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.serialization.json.Json
+
+/**
+ * Thin wrapper over the Todoist REST API v1. Uses the bundled Ktor + OkHttp
+ * stack (re-exported by `:sdk:client`) exactly like the `weather` example's
+ * `WeatherApi`. All hosts are HTTPS; the token is passed as a bearer header.
+ *
+ * The old `/rest/v2` surface is deprecated (returns HTTP 410), so everything
+ * targets `/api/v1`.
+ */
+class TodoistApi {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val client = HttpClient(OkHttp) {
+        install(ContentNegotiation) {
+            json(json)
+        }
+    }
+
+    /**
+     * Fetch the tasks for the Upcoming view: overdue tasks plus everything due
+     * in the next 30 days. Filtering happens server-side via the dedicated
+     * `/tasks/filter` endpoint (the `filter`/`query` param is ignored on the
+     * plain `/tasks` list endpoint). Follows `next_cursor` pagination until the
+     * whole result set is collected.
+     */
+    suspend fun getUpcomingTasks(token: String): Result<List<TodoistTask>> = runCatching {
+        val tasks = mutableListOf<TodoistTask>()
+        var cursor: String? = null
+        do {
+            val response = client.get("$BASE_URL/tasks/filter") {
+                bearerAuth(token)
+                parameter("query", UPCOMING_QUERY)
+                cursor?.let { parameter("cursor", it) }
+            }
+            throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+            val page: TaskPage = response.body()
+            tasks += page.results
+            cursor = page.nextCursor
+        } while (cursor != null)
+        tasks
+    }
+
+    /**
+     * Add a task using Todoist's quick-add parser, which extracts the due date
+     * from natural language in the text (e.g. "Buy milk tomorrow 5pm"). This
+     * mirrors the "+ Add task" box in the Todoist apps.
+     */
+    suspend fun quickAdd(token: String, text: String): Result<Unit> = runCatching {
+        val response = client.post("$BASE_URL/tasks/quick") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(QuickAddRequest(text = text.trim()))
+        }
+        throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+    }
+
+    private fun throwIfUnsuccessful(status: HttpStatusCode, errorBody: String?) {
+        if (status.isSuccess()) return
+        if (status == HttpStatusCode.Unauthorized || status == HttpStatusCode.Forbidden) {
+            throw InvalidTokenException()
+        }
+        throw IllegalStateException("Todoist HTTP ${status.value}: ${errorBody?.take(300).orEmpty()}")
+    }
+
+    fun close() {
+        client.close()
+    }
+
+    companion object {
+        private const val BASE_URL = "https://api.todoist.com/api/v1"
+
+        // "overdue | 30 days" == overdue tasks OR anything due within 30 days.
+        private const val UPCOMING_QUERY = "overdue | 30 days"
+    }
+}
+
+/** Thrown when Todoist rejects the token (401/403) so the UI can re-prompt. */
+internal class InvalidTokenException : Exception("Todoist rejected the API token.")
