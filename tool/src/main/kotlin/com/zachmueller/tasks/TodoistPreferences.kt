@@ -13,4 +13,7 @@ internal object TodoistPreferences {
 
     /** JSON-encoded cache of the last successful Upcoming fetch (for offline). */
     val TASKS_JSON = stringPreferencesKey("tasks_json")
+
+    /** JSON-encoded project id → name map from the last successful fetch. */
+    val PROJECT_NAMES_JSON = stringPreferencesKey("project_names_json")
 }

@@ -27,6 +27,8 @@ data class UpcomingRow(
     val content: String,
     val timeLabel: String?,
     val isRecurring: Boolean,
+    /** The task behind the row, for opening its detail screen. */
+    val task: TodoistTask,
 )
 
 /** A dated group of rows with a rendered [header] ("Overdue", "Today", …). */
@@ -43,6 +45,7 @@ private data class Entry(
     val time: LocalTime?,
     val content: String,
     val isRecurring: Boolean,
+    val task: TodoistTask,
 )
 
 fun buildUpcomingSections(
@@ -57,6 +60,7 @@ fun buildUpcomingSections(
             time = parsed.second,
             content = task.content,
             isRecurring = task.due.isRecurring,
+            task = task,
         )
     }
 
@@ -90,7 +94,23 @@ private fun Entry.toRow(): UpcomingRow =
         content = content,
         timeLabel = time?.format(TIME_FORMAT),
         isRecurring = isRecurring,
+        task = task,
     )
+
+/**
+ * The due line on the detail screen: "Today, 5:00 PM", "Fri, Jul 10", "Overdue: Mon, Jul 6".
+ * Null when [due] can't be parsed.
+ */
+fun formatDueDetail(due: TodoistDue, today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): String? {
+    val (date, time) = parseDueDate(due.date, zone) ?: return null
+    val day = formatDayHeader(date, today)
+    val dayAndTime = time?.let { "$day, ${it.format(TIME_FORMAT)}" } ?: day
+    return if (date.isBefore(today)) "Overdue: $dayAndTime" else dayAndTime
+}
+
+/** Todoist's API priority (4 = urgent) as the apps show it ("P1"); null for normal priority. */
+fun priorityLabel(apiPriority: Int): String? =
+    if (apiPriority in 2..4) "P${5 - apiPriority}" else null
 
 internal fun formatDayHeader(date: LocalDate, today: LocalDate): String = when (date) {
     today -> "Today"

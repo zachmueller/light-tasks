@@ -30,6 +30,7 @@ import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
+import com.thelightphone.sdk.ui.lightClickable
 
 @InitialScreen
 class HomeScreen(sealedActivity: SealedLightActivity) :
@@ -88,6 +89,11 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                         sections = mode.sections,
                         refreshing = state.refreshing,
                         onAdd = viewModel::openAddTask,
+                        onOpenTask = { task ->
+                            navigateTo({ TaskDetailScreen(it, task, state.projectNames[task.projectId]) }) { completed ->
+                                if (completed) viewModel.onTaskCompleted(task.id)
+                            }
+                        },
                     )
                 }
 
@@ -107,6 +113,7 @@ private fun UpcomingContent(
     sections: List<UpcomingSection>,
     refreshing: Boolean,
     onAdd: () -> Unit,
+    onOpenTask: (TodoistTask) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LightTopBar(
@@ -146,7 +153,7 @@ private fun UpcomingContent(
                             bottom = 0.25f.gridUnitsAsDp(),
                         ),
                     )
-                    section.rows.forEach { row -> TaskRow(row) }
+                    section.rows.forEach { row -> TaskRow(row, onClick = { onOpenTask(row.task) }) }
                 }
             }
         }
@@ -164,7 +171,7 @@ private fun UpcomingContent(
 }
 
 @Composable
-private fun TaskRow(row: UpcomingRow) {
+private fun TaskRow(row: UpcomingRow, onClick: () -> Unit) {
     val label = buildString {
         row.timeLabel?.let { append(it).append("  ") }
         append(row.content)
@@ -174,6 +181,7 @@ private fun TaskRow(row: UpcomingRow) {
         variant = LightTextVariant.Copy,
         modifier = Modifier
             .fillMaxWidth()
+            .lightClickable(onClick = onClick)
             .padding(vertical = 0.4f.gridUnitsAsDp()),
     )
 }

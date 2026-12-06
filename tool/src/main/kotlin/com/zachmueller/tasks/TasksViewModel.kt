@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SimpleLightScreen
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +36,8 @@ data class TasksUiState(
     val mode: TasksMode = TasksMode.Loading,
     val refreshing: Boolean = false,
     val errorModal: String? = null,
+    /** Project id → name, for the detail screen. May be empty if projects couldn't be fetched. */
+    val projectNames: Map<String, String> = emptyMap(),
 )
 
 /** A text editor the screen should open (via `editText`) on the view model's behalf. */
@@ -95,6 +98,8 @@ class TasksViewModel(
             askForToken()
             return
         }
+        val cachedProjects = prefs?.get(TodoistPreferences.PROJECT_NAMES_JSON)?.let(::decodeProjectNames)
+        if (cachedProjects != null) _uiState.update { it.copy(projectNames = cachedProjects) }
         // show cached tasks immediately (works offline), then refresh over them
         val cached = prefs?.get(TodoistPreferences.TASKS_JSON)?.let(::decodeTasks)
         if (cached != null) {
@@ -140,6 +145,17 @@ class TasksViewModel(
         }
     }
 
+    /** The detail screen completed [taskId]: drop it now rather than waiting for the refresh. */
+    fun onTaskCompleted(taskId: String) {
+        _uiState.update { state ->
+            val mode = state.mode as? TasksMode.Upcoming ?: return@update state
+            val sections = mode.sections
+                .map { section -> section.copy(rows = section.rows.filterNot { it.task.id == taskId }) }
+                .filter { it.rows.isNotEmpty() }
+            state.copy(mode = TasksMode.Upcoming(sections))
+        }
+    }
+
     fun dismissError() {
         _uiState.update { it.copy(errorModal = null) }
         reopenOnDismiss?.let {
@@ -154,7 +170,15 @@ class TasksViewModel(
         refreshJob = viewModelScope.launch {
             if (showLoading) setMode(TasksMode.Loading)
             _uiState.update { it.copy(refreshing = true) }
-            api.getUpcomingTasks(currentToken).fold(
+            // project names are a nice-to-have: their failure never fails the refresh
+            val projects = async { api.getProjects(currentToken).getOrNull() }
+            val tasks = api.getUpcomingTasks(currentToken)
+            projects.await()?.let { list ->
+                val names = list.associate { it.id to it.name }
+                persistProjectNames(names)
+                _uiState.update { it.copy(projectNames = names) }
+            }
+            tasks.fold(
                 onSuccess = { tasks ->
                     persistTasks(tasks)
                     _uiState.update {
@@ -209,6 +233,15 @@ class TasksViewModel(
 
     private fun decodeTasks(raw: String): List<TodoistTask>? =
         runCatching { json.decodeFromString<List<TodoistTask>>(raw) }.getOrNull()
+
+    private fun decodeProjectNames(raw: String): Map<String, String>? =
+        runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
+
+    private suspend fun persistProjectNames(names: Map<String, String>) {
+        runCatching {
+            dataStore.edit { prefs -> prefs[TodoistPreferences.PROJECT_NAMES_JSON] = json.encodeToString(names) }
+        }
+    }
 
     private suspend fun persistToken(value: String) {
         runCatching {

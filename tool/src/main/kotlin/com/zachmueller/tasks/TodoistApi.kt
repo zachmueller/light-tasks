@@ -72,6 +72,32 @@ class TodoistApi {
         throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
     }
 
+    /** All of the user's projects (id → name is all the tool needs). Paginated like tasks. */
+    suspend fun getProjects(token: String): Result<List<TodoistProject>> = runCatching {
+        val projects = mutableListOf<TodoistProject>()
+        var cursor: String? = null
+        do {
+            val response = client.get("$BASE_URL/projects") {
+                bearerAuth(token)
+                cursor?.let { parameter("cursor", it) }
+            }
+            throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+            val page: ProjectPage = response.body()
+            projects += page.results
+            cursor = page.nextCursor
+        } while (cursor != null)
+        projects
+    }
+
+    /**
+     * Complete ("close") a task. For a recurring task Todoist moves it to its next
+     * occurrence instead of completing it for good.
+     */
+    suspend fun completeTask(token: String, taskId: String): Result<Unit> = runCatching {
+        val response = client.post("$BASE_URL/tasks/$taskId/close") { bearerAuth(token) }
+        throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+    }
+
     private fun throwIfUnsuccessful(status: HttpStatusCode, errorBody: String?) {
         if (status.isSuccess()) return
         if (status == HttpStatusCode.Unauthorized || status == HttpStatusCode.Forbidden) {

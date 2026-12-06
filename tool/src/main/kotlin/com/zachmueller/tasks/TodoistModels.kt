@@ -26,7 +26,25 @@ data class TaskPage(
 data class TodoistTask(
     val id: String = "",
     val content: String = "",
+    val description: String = "",
+    @SerialName("project_id") val projectId: String? = null,
+    val labels: List<String> = emptyList(),
+    /** Todoist's API scale: 1 = normal … 4 = urgent (shown as "P1" in the apps). */
+    val priority: Int = 1,
     val due: TodoistDue? = null,
+)
+
+/** A project, only needed to show a task's project name. */
+@Serializable
+data class TodoistProject(
+    val id: String = "",
+    val name: String = "",
+)
+
+@Serializable
+data class ProjectPage(
+    val results: List<TodoistProject> = emptyList(),
+    @SerialName("next_cursor") val nextCursor: String? = null,
 )
 
 /**
