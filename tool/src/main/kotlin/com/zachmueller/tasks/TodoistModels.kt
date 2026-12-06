@@ -32,6 +32,8 @@ data class TodoistTask(
     /** Todoist's API scale: 1 = normal … 4 = urgent (shown as "P1" in the apps). */
     val priority: Int = 1,
     val due: TodoistDue? = null,
+    /** True once completed; only seen when fetching a single task by id. */
+    val checked: Boolean = false,
 )
 
 /** A project, only needed to show a task's project name. */
@@ -60,6 +62,27 @@ data class TodoistDue(
     val date: String = "",
     val string: String? = null,
     @SerialName("is_recurring") val isRecurring: Boolean = false,
+)
+
+/**
+ * A reminder (`GET /reminders`). Time-based ones are either `absolute` (fires at [due]) or
+ * `relative` (fires [minuteOffset] minutes before the task's due time). `location` reminders
+ * are ignored by this tool.
+ */
+@Serializable
+data class TodoistReminder(
+    val id: String = "",
+    @SerialName("item_id") val taskId: String = "",
+    val type: String = "",
+    val due: TodoistDue? = null,
+    @SerialName("minute_offset") val minuteOffset: Int? = null,
+    @SerialName("is_deleted") val isDeleted: Boolean = false,
+)
+
+@Serializable
+data class ReminderPage(
+    val results: List<TodoistReminder> = emptyList(),
+    @SerialName("next_cursor") val nextCursor: String? = null,
 )
 
 /** Request body for the quick-add endpoint (`POST /tasks/quick`). */

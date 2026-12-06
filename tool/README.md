@@ -10,22 +10,103 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    shown.
 2. **Add a task** with Todoist's natural-language quick add ("Buy milk tomorrow 5pm"),
    from the **+** in the bottom bar.
+3. **Task detail**: tap a task to see its due date (and repeat pattern), priority, project,
+   labels and description, with a **COMPLETE** button that closes it in Todoist.
 
-Out of scope for v1: completing/editing tasks, projects, labels, tasks without a due date.
+Out of scope for v1: editing tasks, tasks without a due date.
 
-## Next: due-time reminders
+## Reminders (built 2026-12-07)
 
-The July prototype treated the Upcoming view as the only "reminder" because the SDK had
-no way to alert at a time. That has changed: the SDK now has `lightContext.notifications`
-and an `alerts` capability (see [`sdk/client/README.md`](../sdk/client/README.md#notifications)).
-Plan for v2:
+Goal: Todoist reminders buzz the phone and surface their tasks at the top of the list.
+The phone has no Todoist app, so this tool is the only way they reach it.
 
-- Add `capabilities = ["alerts"]` to `lighttool.toml`.
-- After each successful fetch, `schedule` an alert per timed task due in the future
-  (id = Todoist task id), and `cancel` alerts for tasks that disappeared.
-- Handle `onAlert` in `ToolEntryPoint`; the user dismisses it from the tool.
-- Open questions: refreshing while the tool is closed (`LightWork` background job?), and
-  whether all-day tasks get a morning alert.
+### Behavior
+
+- **What fires**: only reminders set in Todoist (`GET /api/v1/reminders`), not due times.
+  - *Absolute* reminders fire at their own `due`.
+  - *Relative* reminders fire `minute_offset` minutes before the task's due time, so they
+    only apply to timed tasks. Recomputed each sync, so recurring tasks follow their next
+    occurrence.
+  - *Location* reminders are ignored.
+  - Free Todoist plans only allow at-due reminders (`minute_offset` 0); that just works.
+- **When it fires**: the phone **buzzes once** and Tasks **opens once**. It does not keep
+  coming back when the screen turns off.
+- **REMINDERS section**: pinned to the very top of the list, above Overdue and every day.
+  - Each row shows the task's **due time**, not the reminder time.
+  - The task also still appears in its usual section below.
+  - One row per task, however many of its reminders have fired.
+- **Clearing a pin**: only by action. Opening a pinned task shows
+  **SNOOZE / DISMISS / COMPLETE**, as alarm / × / check icons because three words don't fit
+  the bar (unpinned tasks keep the COMPLETE text button).
+  - **Complete** closes the task in Todoist and drops the pin.
+  - **Dismiss** drops the pin (phone only; Todoist is unchanged).
+  - **Snooze** drops the pin and re-fires (buzz + open + pin) later.
+  - A pin also goes when the task is completed or deleted elsewhere (noticed on the next sync).
+- **Snooze length**, a setting:
+  - **Ask each time** (default): choose 15 min / 1 hour / tomorrow 9:00 AM.
+  - **Always 15 minutes**.
+  - **Always 1 hour**.
+  - Snoozes live on the phone only.
+- **Background sync**, a setting: every 15 min / 30 min / **1 hour (default)** / 6 hours.
+  - Alerts are scheduled from the last sync, so a reminder added on another device reaches
+    the phone within about one interval. The phone may delay a sync.
+  - The app also syncs whenever it's opened, as now.
+- **Late reminders**: if a sync finds a reminder whose time passed less than **3 hours** ago
+  and it hasn't fired here, it buzzes and pins immediately. Older ones are skipped (the task
+  still shows under its day).
+
+### Settings screen (new)
+
+Opened from a gear icon in the Upcoming bottom bar:
+- Snooze (ask each time / 15 min / 1 hour)
+- Sync every (15 min / 30 min / 1 hour / 6 hours)
+- Change Todoist token
+
+(A "Reminder alerts" permission row was tried and removed; see the LightOS 592 limitation.)
+
+Settings are stored in the tool's DataStore (LightOS has no settings UI for tools).
+
+Tasks does **not** request notification permission yet; see the LightOS 592 limitation below.
+
+### How it's built
+
+- `lighttool.toml`: `capabilities = ["alerts"]`. `POST_NOTIFICATIONS` is not requested yet (see below).
+- **Alert ids carry their own data** (`Reminders.kt`): `r|<reminder>|<task>|<fireAt>` for
+  reminders and `s|<task>|<fireAt>` for snoozes. A fired alert can be handled without a lookup,
+  even after process death or a reboot, because the ids live in the SDK's alert store.
+- **Sync** (`ReminderSync.kt`) runs after every successful list refresh and from the periodic
+  `@LightJob("sync-reminders")`. It fetches reminders, computes fire times, schedules new
+  alerts and cancels stale *future* ones, and drops pins for tasks completed or deleted
+  elsewhere. A late reminder (< 3 h) is scheduled at its past time, and the SDK delivers it
+  immediately.
+- **Firing**:
+  1. `ToolEntryPoint.onAlert` has no context, so it only raises `ReminderAlertSignal` and
+     keeps the alert.
+  2. The home screen, while visible, pins the task, buzzes once, and cancels the alert.
+     Cancelling also stops LightOS reopening Tasks, which gives "open once".
+  3. The buzz comes from the home screen: the SDK's alert channel has vibration disabled, and
+     only screens can reach the vibrator.
+  4. Catching up on old alerts when Tasks opens is silent. Only alerts from the last
+     ~2 minutes buzz.
+- **State** (`ReminderStore.kt`, DataStore): pins, alert ids already fired (pruned after a
+  week), task snapshots for scheduled alerts, and the settings.
+
+### LightOS 592 limitation (as of 2026-12-07)
+
+LightOS 592 refuses `POST_NOTIFICATIONS` for tools ("not grantable by this server"; its
+permission screen shows "Not allowed"). Without it:
+
+- **Still works:** alerts are scheduled, fire on time and run `onAlert`. Fired reminders are
+  pinned the next time Tasks is opened.
+- **Doesn't work:** LightOS can't bring Tasks forward, and Tasks can't buzz while it's closed.
+
+Requesting it is worse than useless on 592. LightOS shows a full-screen "Not allowed" page with
+no way out, until the screen is turned off. So Tasks doesn't ask at all.
+
+The SDK's default permission list includes `POST_NOTIFICATIONS`, so this should be possible on a
+later LightOS. When it is, add the request back:
+- `rememberPermissionRequestLauncher(Manifest.permission.POST_NOTIFICATIONS)`, asked once.
+- A Settings row to ask again.
 
 ## How it works
 
@@ -35,7 +116,11 @@ Plan for v2:
 | `TasksViewModel.kt` | State machine: token prompt → loading → Upcoming; cache-first, refresh on show; error modals. |
 | `TodoistApi.kt` | Ktor + OkHttp client for Todoist's `api/v1` (bundled by `:sdk:client`). |
 | `TodoistModels.kt` | The few task fields the tool uses; unknown fields are ignored. |
-| `TodoistUpcoming.kt` | Pure, Android-free grouping/sorting logic (unit-tested). |
+| `TodoistUpcoming.kt` | Pure, Android-free grouping/sorting and due/priority formatting (unit-tested). |
+| `TaskDetailScreen.kt` | Task detail: COMPLETE (`POST /tasks/{id}/close`), plus SNOOZE / DISMISS for pinned tasks; returns a `TaskDetailResult`. |
+| `SettingsScreen.kt` | Snooze, sync interval, Todoist token. |
+| `Reminders.kt` | Pure reminder logic: fire times, alert ids, planning/reconciling, pins, snooze (unit-tested). |
+| `ReminderSync.kt` / `ReminderStore.kt` | Scheduling against `LightNotifications`, the background job, and DataStore state. |
 | `TodoistPreferences.kt` | DataStore keys: the API token and a JSON cache of the last fetch (so the list renders offline). |
 
 Behavior worth knowing:
@@ -54,6 +139,10 @@ Behavior worth knowing:
   plain `/tasks`, so the dedicated `/tasks/filter` endpoint is required. Responses are
   paginated (`{ results, next_cursor }`); the client follows the cursor.
 - **Add**: `POST /tasks/quick` with `{ "text": "..." }` (natural-language parsing).
+- **Complete**: `POST /tasks/{id}/close` (recurring tasks move to their next date).
+- **Projects**: `GET /projects`, paginated like tasks; used only for names (verified 2026-12-07).
+- **Reminders**: `GET /reminders`, paginated (verified 2026-12-07: 20 on this account).
+  Single task: `GET /tasks/{id}` (404 when deleted, `checked` when completed).
 - **`due.date`** is `yyyy-MM-dd` (all-day) or `yyyy-MM-ddTHH:mm:ss[Z|±offset]` (timed);
   there is no separate `datetime` field. Zoned values are converted to the device zone.
 

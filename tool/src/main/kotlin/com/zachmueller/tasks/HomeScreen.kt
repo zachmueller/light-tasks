@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.LightScreen
+import com.thelightphone.sdk.LightWork
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
@@ -31,20 +32,33 @@ import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
+import kotlinx.coroutines.flow.first
 
 @InitialScreen
-class HomeScreen(sealedActivity: SealedLightActivity) :
+class HomeScreen(private val sealedActivity: SealedLightActivity) :
     LightScreen<Unit, TasksViewModel>(sealedActivity) {
+
+
 
     override val viewModelClass: Class<TasksViewModel>
         get() = TasksViewModel::class.java
 
-    override fun createViewModel(): TasksViewModel = TasksViewModel(lightContext.dataStore)
+    override fun createViewModel(): TasksViewModel =
+        TasksViewModel(lightContext.dataStore, lightContext.notifications, sealedActivity.vibrator)
 
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.uiState.collectAsState()
+        // POST_NOTIFICATIONS (needed for reminders to buzz and bring Tasks forward) is not
+        // requested: LightOS 592 refuses it with a "Not allowed" screen the user can't leave.
+        // Request it again (rememberPermissionRequestLauncher) once LightOS grants it to tools.
+
+        // (re)register the background sync at the chosen interval; an unchanged one is a no-op
+        LaunchedEffect(Unit) {
+            val interval = ReminderStore(lightContext.dataStore).syncInterval.first()
+            LightWork.enqueuePeriodic(lightContext, SYNC_JOB_KEY, interval.duration)
+        }
 
         LaunchedEffect(Unit) {
             viewModel.inputRequests.collect { request ->
@@ -89,9 +103,15 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                         sections = mode.sections,
                         refreshing = state.refreshing,
                         onAdd = viewModel::openAddTask,
+                        onOpenSettings = {
+                            navigateTo(::SettingsScreen) { result ->
+                                if (result is SettingsResult.TokenChanged) viewModel.onTokenChanged()
+                            }
+                        },
                         onOpenTask = { task ->
-                            navigateTo({ TaskDetailScreen(it, task, state.projectNames[task.projectId]) }) { completed ->
-                                if (completed) viewModel.onTaskCompleted(task.id)
+                            val pinned = task.id in state.pinnedTaskIds
+                            navigateTo({ TaskDetailScreen(it, task, state.projectNames[task.projectId], pinned) }) { result ->
+                                viewModel.onDetailResult(task, result)
                             }
                         },
                     )
@@ -113,6 +133,7 @@ private fun UpcomingContent(
     sections: List<UpcomingSection>,
     refreshing: Boolean,
     onAdd: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenTask: (TodoistTask) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -161,10 +182,16 @@ private fun UpcomingContent(
         LightBottomBar(
             items = listOf(
                 LightBarButton.LightIcon(
+                    icon = LightIcons.SETTINGS,
+                    onClick = onOpenSettings,
+                    contentDescription = "Settings",
+                ),
+                LightBarButton.LightIcon(
                     icon = LightIcons.ADD,
                     onClick = onAdd,
                     contentDescription = "Add task",
                 ),
+                null,
             ),
         )
     }

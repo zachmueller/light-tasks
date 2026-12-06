@@ -112,6 +112,8 @@ fun formatDueDetail(due: TodoistDue, today: LocalDate, zone: ZoneId = ZoneId.sys
 fun priorityLabel(apiPriority: Int): String? =
     if (apiPriority in 2..4) "P${5 - apiPriority}" else null
 
+internal fun formatTime(time: LocalTime): String = time.format(TIME_FORMAT)
+
 internal fun formatDayHeader(date: LocalDate, today: LocalDate): String = when (date) {
     today -> "Today"
     today.plusDays(1) -> "Tomorrow"

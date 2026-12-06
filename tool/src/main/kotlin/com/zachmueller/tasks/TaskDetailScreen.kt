@@ -37,12 +37,27 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.ZoneId
+import com.thelightphone.sdk.ui.lightClickable
+
+/** What happened on the detail screen; nothing is returned on a plain back. */
+sealed class TaskDetailResult {
+    data object Completed : TaskDetailResult()
+
+    /** Unpin a fired reminder (phone only; Todoist is unchanged). */
+    data object Dismissed : TaskDetailResult()
+
+    /** Unpin, and fire again at [untilMillis]. */
+    data class Snoozed(val untilMillis: Long) : TaskDetailResult()
+}
 
 data class TaskDetailUiState(
     val completing: Boolean = false,
+    /** Showing the snooze choices (snooze setting: ask each time). */
+    val choosingSnooze: Boolean = false,
     val errorModal: String? = null,
-    /** Set once Todoist confirms the completion; the screen then closes. */
-    val completed: Boolean = false,
+    /** Set when the screen should close with this result (e.g. Todoist confirmed a completion). */
+    val result: TaskDetailResult? = null,
     /** The token was rejected: close and let the home screen re-prompt for it. */
     val tokenRejected: Boolean = false,
 )
@@ -51,7 +66,11 @@ class TaskDetailViewModel(
     private val task: TodoistTask,
     private val dataStore: DataStore<Preferences>,
     private val api: TodoistApi = TodoistApi(),
-) : LightViewModel<Boolean>() {
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val zone: () -> ZoneId = ZoneId::systemDefault,
+) : LightViewModel<TaskDetailResult>() {
+    private val store = ReminderStore(dataStore)
+
     private val _uiState = MutableStateFlow(TaskDetailUiState())
     val uiState: StateFlow<TaskDetailUiState> = _uiState.asStateFlow()
 
@@ -64,7 +83,7 @@ class TaskDetailViewModel(
                 ?.let { api.completeTask(it, task.id) }
                 ?: Result.failure(InvalidTokenException())
             result.fold(
-                onSuccess = { _uiState.update { it.copy(completing = false, completed = true) } },
+                onSuccess = { _uiState.update { it.copy(completing = false, result = TaskDetailResult.Completed) } },
                 onFailure = { error ->
                     _uiState.update {
                         it.copy(
@@ -78,6 +97,29 @@ class TaskDetailViewModel(
         }
     }
 
+    fun dismissReminder() = _uiState.update { it.copy(result = TaskDetailResult.Dismissed) }
+
+    /** SNOOZE: a fixed length straight away, or the choices when the setting says to ask. */
+    fun snooze() {
+        viewModelScope.launch {
+            val fixed = store.snoozeMode.first().fixedOption()
+            if (fixed == null) _uiState.update { it.copy(choosingSnooze = true) } else snoozeFor(fixed)
+        }
+    }
+
+    fun snoozeFor(option: SnoozeOption) = _uiState.update {
+        it.copy(choosingSnooze = false, result = TaskDetailResult.Snoozed(snoozeUntil(option, clock(), zone())))
+    }
+
+    fun cancelSnoozeChoice() = _uiState.update { it.copy(choosingSnooze = false) }
+
+    // back from the snooze choices returns to the task, not the list
+    override fun onBackPressed(): Boolean {
+        if (!_uiState.value.choosingSnooze) return false
+        cancelSnoozeChoice()
+        return true
+    }
+
     fun dismissError() = _uiState.update { it.copy(errorModal = null) }
 
     override fun onCleared() {
@@ -87,14 +129,15 @@ class TaskDetailViewModel(
 }
 
 /**
- * One task's details, with a COMPLETE button. Returns `true` to the home screen when the
- * task was completed (nothing is returned on a plain back).
+ * One task's details, with COMPLETE. A task pinned by a fired reminder ([pinned]) also gets
+ * SNOOZE and DISMISS. Returns a [TaskDetailResult] to the home screen.
  */
 class TaskDetailScreen(
     sealedActivity: SealedLightActivity,
     private val task: TodoistTask,
     private val projectName: String?,
-) : LightScreen<Boolean, TaskDetailViewModel>(sealedActivity) {
+    private val pinned: Boolean,
+) : LightScreen<TaskDetailResult, TaskDetailViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<TaskDetailViewModel>
         get() = TaskDetailViewModel::class.java
@@ -106,8 +149,8 @@ class TaskDetailScreen(
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.uiState.collectAsState()
 
-        LaunchedEffect(state.completed) {
-            if (state.completed) goBack(true)
+        LaunchedEffect(state.result) {
+            state.result?.let { goBack(it) }
         }
 
         LightTheme(colors = themeColors) {
@@ -151,15 +194,40 @@ class TaskDetailScreen(
                     }
 
                     LightBottomBar(
-                        items = listOf(
-                            null,
-                            LightBarButton.Text(
-                                text = if (state.completing) "COMPLETING…" else "COMPLETE",
-                                onClick = viewModel::complete,
-                            ),
-                            null,
-                        ),
+                        items = if (pinned) {
+                            // three words don't fit the bar on the LP3, so pinned tasks get icons
+                            listOf(
+                                LightBarButton.LightIcon(
+                                    icon = LightIcons.ALARM,
+                                    onClick = viewModel::snooze,
+                                    contentDescription = "Snooze",
+                                ),
+                                LightBarButton.LightIcon(
+                                    icon = LightIcons.CLOSE,
+                                    onClick = viewModel::dismissReminder,
+                                    contentDescription = "Dismiss reminder",
+                                ),
+                                LightBarButton.LightIcon(
+                                    icon = if (state.completing) LightIcons.ELLIPSES else LightIcons.ACCEPT,
+                                    onClick = viewModel::complete,
+                                    contentDescription = "Complete",
+                                ),
+                            )
+                        } else {
+                            listOf(
+                                null,
+                                LightBarButton.Text(
+                                    text = if (state.completing) "COMPLETING…" else "COMPLETE",
+                                    onClick = viewModel::complete,
+                                ),
+                                null,
+                            )
+                        },
                     )
+                }
+
+                if (state.choosingSnooze) {
+                    SnoozeChoices(onChoose = viewModel::snoozeFor, onCancel = viewModel::cancelSnoozeChoice)
                 }
 
                 state.errorModal?.let { message ->
@@ -189,6 +257,36 @@ internal fun detailLines(task: TodoistTask, projectName: String?, today: LocalDa
         projectName?.takeIf { it.isNotBlank() }?.let { add("Project" to it) }
         if (task.labels.isNotEmpty()) add("Labels" to task.labels.joinToString(", "))
     }
+
+/** The snooze lengths, over the detail screen (snooze setting: ask each time). */
+@Composable
+private fun SnoozeChoices(onChoose: (SnoozeOption) -> Unit, onCancel: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LightThemeTokens.colors.background),
+    ) {
+        LightTopBar(
+            leftButton = LightBarButton.LightIcon(
+                icon = LightIcons.BACK,
+                onClick = onCancel,
+                contentDescription = "Cancel snooze",
+            ),
+            center = LightTopBarCenter.Text("Snooze"),
+            modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
+        )
+        SnoozeOption.entries.forEach { option ->
+            LightText(
+                text = option.label,
+                variant = LightTextVariant.Heading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lightClickable(onClick = { onChoose(option) })
+                    .padding(horizontal = 1f.gridUnitsAsDp(), vertical = 0.75f.gridUnitsAsDp()),
+            )
+        }
+    }
+}
 
 @Composable
 private fun DetailLine(label: String, value: String) {

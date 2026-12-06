@@ -98,6 +98,37 @@ class TodoistApi {
         throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
     }
 
+    /**
+     * All active reminders. A 403 here is not treated as a bad token: Todoist limits reminders
+     * by plan, and that must never log the user out.
+     */
+    suspend fun getReminders(token: String): Result<List<TodoistReminder>> = runCatching {
+        val reminders = mutableListOf<TodoistReminder>()
+        var cursor: String? = null
+        do {
+            val response = client.get("$BASE_URL/reminders") {
+                bearerAuth(token)
+                cursor?.let { parameter("cursor", it) }
+            }
+            if (response.status == HttpStatusCode.Unauthorized) throw InvalidTokenException()
+            if (!response.status.isSuccess()) {
+                throw IllegalStateException("Todoist reminders HTTP ${response.status.value}: ${response.bodyAsText().take(300)}")
+            }
+            val page: ReminderPage = response.body()
+            reminders += page.results
+            cursor = page.nextCursor
+        } while (cursor != null)
+        reminders
+    }
+
+    /** One task by id, or null if it no longer exists (deleted). Completed tasks come back `checked`. */
+    suspend fun getTask(token: String, taskId: String): Result<TodoistTask?> = runCatching {
+        val response = client.get("$BASE_URL/tasks/$taskId") { bearerAuth(token) }
+        if (response.status == HttpStatusCode.NotFound) return@runCatching null
+        throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+        response.body<TodoistTask>()
+    }
+
     private fun throwIfUnsuccessful(status: HttpStatusCode, errorBody: String?) {
         if (status.isSuccess()) return
         if (status == HttpStatusCode.Unauthorized || status == HttpStatusCode.Forbidden) {
