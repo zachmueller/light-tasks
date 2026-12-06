@@ -1,4 +1,4 @@
-package com.thelightphone.sample
+package com.zachmueller.tasks
 
 import android.util.Log
 import com.thelightphone.sdk.EntryPoint

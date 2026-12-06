@@ -1,6 +1,6 @@
 [tool]
-id = "com.example.mytool"
-label = "Light SDK Tool"
+id = "com.zachmueller.tasks"
+label = "Tasks"
 versionCode = 1
 versionName = "1.0.0"
 permissions = ["android.permission.INTERNET"]
