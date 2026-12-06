@@ -14,11 +14,13 @@ import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.vibrationAmplitudesOf
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -28,6 +30,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 
@@ -51,18 +54,19 @@ data class TasksUiState(
     val projectNames: Map<String, String> = emptyMap(),
     /** Task ids currently pinned by a fired reminder (their detail screen offers SNOOZE/DISMISS). */
     val pinnedTaskIds: Set<String> = emptySet(),
+    /** The last try to reach Todoist failed for lack of a connection (or the phone reports none). */
+    val offline: Boolean = false,
+    /** Queued adds and completes still to send (rejected adds excluded). */
+    val toSync: Int = 0,
 )
 
 /** A text editor the screen should open (via `editText`) on the view model's behalf. */
 sealed class TextInputRequest {
     data object Token : TextInputRequest()
 
-    /** [draft] is pre-filled so a failed add doesn't make the user retype it. */
-    data class AddTask(val draft: String) : TextInputRequest()
+    data object AddTask : TextInputRequest()
 }
 
-internal const val NETWORK_ERROR_MESSAGE =
-    "Couldn't reach Todoist. Please insert a data sim or connect to wi-fi and try again."
 internal const val TOKEN_ERROR_MESSAGE =
     "That token was rejected. Get a fresh one from Todoist → Settings → Integrations → Developer."
 internal const val EMPTY_TOKEN_MESSAGE = "Please enter your Todoist API token."
@@ -82,13 +86,19 @@ class TasksViewModel(
     private val dataStore: DataStore<Preferences>,
     private val notifications: LightNotifications,
     private val vibrator: LightVibrator,
+    /** Whether the phone has a connection; the current state first, then each change. */
+    private val networkConnected: Flow<Boolean> = emptyFlow(),
+    /** Enqueue the background flush job, so the queue gets sent even if Tasks is closed. */
+    private val scheduleBackgroundFlush: () -> Unit = {},
     private val api: TodoistApi = TodoistApi(),
     private val today: () -> LocalDate = LocalDate::now,
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
+    private val newId: () -> String = { UUID.randomUUID().toString() },
 ) : LightViewModel<Unit>() {
     private val json = Json { ignoreUnknownKeys = true }
     private val store = ReminderStore(dataStore)
+    private val queue = PendingActionStore(dataStore)
     private val reminderSync = ReminderSync(store, notifications, api, clock, zone)
 
     private val _uiState = MutableStateFlow(TasksUiState())
@@ -100,10 +110,13 @@ class TasksViewModel(
 
     private var token: String? = null
     private var refreshJob: Job? = null
+    // something was queued while a refresh ran (possibly past its flush): run another after it
+    private var refreshAgain = false
 
     // what the list is built from; null until something (cache or network) has loaded
     private var tasks: List<TodoistTask>? = null
     private var pins: List<Pin> = emptyList()
+    private var pending: List<PendingAction> = emptyList()
 
     // fired alerts are handled only while this screen shows (see handleFiredAlerts)
     private var screenVisible = false
@@ -124,6 +137,25 @@ class TasksViewModel(
             store.pins.collect {
                 pins = it
                 render()
+            }
+        }
+        viewModelScope.launch {
+            queue.actions.collect {
+                pending = it
+                _uiState.update { state -> state.copy(toSync = it.count { action -> action.sendable }) }
+                render()
+            }
+        }
+        viewModelScope.launch {
+            var first = true
+            networkConnected.collect { connected ->
+                if (!connected) {
+                    _uiState.update { it.copy(offline = true) }
+                } else if (!first && token != null && _uiState.value.mode is TasksMode.Upcoming) {
+                    // back online: send the queue and catch up (this also clears "offline")
+                    refresh(showLoading = false)
+                }
+                first = false
             }
         }
         viewModelScope.launch {
@@ -192,25 +224,16 @@ class TasksViewModel(
         }
     }
 
-    fun openAddTask() = requestInput(TextInputRequest.AddTask(draft = ""))
+    fun openAddTask() = requestInput(TextInputRequest.AddTask)
 
+    /** Queue the add (it shows under NOT SYNCED) and send it now if Todoist is reachable. */
     fun submitTask(raw: String) {
         val text = raw.trim()
         if (text.isEmpty()) return
-        val currentToken = token ?: return askForToken()
+        if (token == null) return askForToken()
         viewModelScope.launch {
-            _uiState.update { it.copy(refreshing = true) }
-            api.quickAdd(currentToken, text).fold(
-                onSuccess = {
-                    // a refresh already in flight may predate the new task
-                    refreshJob?.cancel()
-                    refresh(showLoading = false)
-                },
-                onFailure = { error ->
-                    _uiState.update { it.copy(refreshing = false) }
-                    handleError(error, retry = TextInputRequest.AddTask(draft = text))
-                },
-            )
+            queue.add(PendingAction.Add(id = newId(), text = text, createdAtMillis = clock()))
+            syncQueue()
         }
     }
 
@@ -219,15 +242,37 @@ class TasksViewModel(
         viewModelScope.launch {
             when (result) {
                 TaskDetailResult.Completed -> {
-                    // drop it now rather than waiting for the refresh
-                    tasks = tasks?.filterNot { it.id == task.id }
-                    render()
+                    // shown struck through until Todoist has it
+                    if (pending.none { it is PendingAction.Complete && it.task.id == task.id }) {
+                        queue.add(PendingAction.Complete(id = newId(), task = task, createdAtMillis = clock()))
+                    }
                     store.removePin(task.id)
+                    syncQueue()
                 }
+                TaskDetailResult.UndoComplete -> queue.removeCompletion(task.id)
                 TaskDetailResult.Dismissed -> store.removePin(task.id)
                 is TaskDetailResult.Snoozed -> snooze(task, result.untilMillis)
             }
         }
+    }
+
+    /** What the NOT SYNCED screen did with [add]. */
+    fun onPendingAddResult(add: PendingAction.Add, result: PendingAddResult) {
+        viewModelScope.launch {
+            when (result) {
+                PendingAddResult.Removed -> queue.remove(add.id)
+                PendingAddResult.Retry -> {
+                    queue.setAddFailure(add.id, failure = null)
+                    syncQueue()
+                }
+            }
+        }
+    }
+
+    /** Something was queued: send it now, and in the background in case Tasks closes first. */
+    private fun syncQueue() {
+        runCatching(scheduleBackgroundFlush).onFailure { Log.w(TAG, "could not schedule background flush", it) }
+        refresh(showLoading = false, again = true)
     }
 
     private suspend fun snooze(task: TodoistTask, untilMillis: Long) {
@@ -281,12 +326,42 @@ class TasksViewModel(
         Log.d(TAG, "pinned ${fired.size} fired alert(s)")
     }
 
-    private fun refresh(showLoading: Boolean) {
-        val currentToken = token ?: return askForToken()
-        if (refreshJob?.isActive == true) return
+    /**
+     * Send the queue, then refetch. [again]: if a refresh is already running, run one more after
+     * it (something new was queued); otherwise a running refresh is left to finish.
+     */
+    private fun refresh(showLoading: Boolean, again: Boolean = false) {
+        if (token == null) return askForToken()
+        if (refreshJob?.isActive == true) {
+            if (again) refreshAgain = true
+            return
+        }
         refreshJob = viewModelScope.launch {
-            if (showLoading) setMode(TasksMode.Loading)
-            _uiState.update { it.copy(refreshing = true) }
+            var loading = showLoading
+            do {
+                refreshAgain = false
+                val currentToken = token ?: break
+                refreshOnce(currentToken, loading)
+                loading = false
+            } while (refreshAgain)
+        }
+    }
+
+    private suspend fun refreshOnce(currentToken: String, showLoading: Boolean) {
+        if (showLoading) setMode(TasksMode.Loading)
+        _uiState.update { it.copy(refreshing = true) }
+
+        val flushed = OfflineSync.flush(queue, api, currentToken) { sent ->
+            // a completed task leaves the list now, not after the fetch (which may fail); this
+            // runs before it leaves the queue, so the row never shows un-struck in between
+            if (sent is PendingAction.Complete) tasks = tasks?.filterNot { it.id == sent.task.id }
+        }
+        if (flushed.stoppedBy == SendFailure.TokenRejected) {
+            _uiState.update { it.copy(refreshing = false) }
+            return handleError(InvalidTokenException())
+        }
+
+        val fetched = coroutineScope {
             // project names are a nice-to-have: their failure never fails the refresh
             val projects = async { api.getProjects(currentToken).getOrNull() }
             val fetched = api.getUpcomingTasks(currentToken)
@@ -295,24 +370,32 @@ class TasksViewModel(
                 persistProjectNames(names)
                 _uiState.update { it.copy(projectNames = names) }
             }
-            fetched.fold(
-                onSuccess = { list ->
-                    persistTasks(list)
-                    showTasks(list)
-                    // reminders never block or fail the list; late ones fire straight away
-                    reminderSync.sync(currentToken, list)
-                        .onFailure { Log.w(TAG, "reminder sync failed", it) }
-                    _uiState.update { it.copy(refreshing = false) }
-                },
-                onFailure = { error ->
-                    _uiState.update { it.copy(refreshing = false) }
-                    handleError(error)
-                },
-            )
+            fetched
         }
+        fetched.fold(
+            onSuccess = { list ->
+                persistTasks(list)
+                showTasks(list)
+                // a fetch got through, so we're online, whatever an earlier send hit
+                _uiState.update { it.copy(offline = false) }
+                // reminders never block or fail the list; late ones fire straight away
+                reminderSync.sync(currentToken, list)
+                    .onFailure { Log.w(TAG, "reminder sync failed", it) }
+                _uiState.update { it.copy(refreshing = false) }
+            },
+            onFailure = { error ->
+                _uiState.update { it.copy(refreshing = false) }
+                handleError(error)
+            },
+        )
     }
 
-    private suspend fun handleError(error: Throwable, retry: TextInputRequest? = null) {
+    /**
+     * A rejected token re-prompts (the queue is kept and sent once a new one is in). Anything
+     * else means Todoist is out of reach: no modal, since adds and completes queue anyway; the
+     * title says "offline" instead.
+     */
+    private suspend fun handleError(error: Throwable) {
         if (error is InvalidTokenException) {
             token = null
             persistToken("")
@@ -320,9 +403,10 @@ class TasksViewModel(
             showError(TOKEN_ERROR_MESSAGE, reopen = TextInputRequest.Token)
             return
         }
+        Log.w(TAG, "couldn't reach Todoist", error)
+        _uiState.update { it.copy(offline = true) }
         // stuck on Loading means nothing is on screen yet: fall back to whatever is cached
         if (_uiState.value.mode is TasksMode.Loading) showTasks(cachedTasks())
-        showError(NETWORK_ERROR_MESSAGE, reopen = retry)
     }
 
     private fun showTasks(list: List<TodoistTask>) {
@@ -330,14 +414,17 @@ class TasksViewModel(
         render()
     }
 
-    /** Rebuild the list from [tasks] and [pins]; a no-op until tasks have loaded. */
+    /** Rebuild the list from [tasks], [pins] and [pending]; a no-op until tasks have loaded. */
     private fun render() {
         val list = tasks ?: return
         if (_uiState.value.mode is TasksMode.TokenInput) return
         val zone = zone()
         val today = today()
         val reminderSection = buildReminderSection(pins, list.associateBy { it.id }, today, zone)
-        val sections = listOfNotNull(reminderSection) + buildUpcomingSections(list, today, zone)
+        val sections = markPendingCompletions(
+            listOfNotNull(reminderSection, buildNotSyncedSection(pending)) + buildUpcomingSections(list, today, zone),
+            pending,
+        )
         _uiState.update {
             it.copy(mode = TasksMode.Upcoming(sections), pinnedTaskIds = pins.map { pin -> pin.taskId }.toSet())
         }

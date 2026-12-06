@@ -1,0 +1,165 @@
+package com.zachmueller.tasks
+
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/*
+ * Pure, Android-free offline queue logic (unit-tested in OfflineQueueTest). Persistence, the
+ * process-wide flush lock and the background job live in OfflineSync.
+ */
+
+/**
+ * Something done on the phone that Todoist hasn't been told yet. Adds and completes always go
+ * through this queue, online or not: online, the queue empties within a second or so.
+ */
+@Serializable
+sealed class PendingAction {
+    /** Local id; also sent as `X-Request-Id`, so Todoist can drop a retried duplicate. */
+    abstract val id: String
+    abstract val createdAtMillis: Long
+
+    /** Whether the next flush should send this (a rejected add waits for RETRY or REMOVE). */
+    abstract val sendable: Boolean
+
+    /** A quick add, kept as typed: Todoist reads the date out of [text] when it syncs. */
+    @Serializable
+    @SerialName("add")
+    data class Add(
+        override val id: String,
+        val text: String,
+        override val createdAtMillis: Long,
+        /** Why Todoist turned it down for good; null while it's still waiting to send. */
+        val failure: String? = null,
+    ) : PendingAction() {
+        override val sendable get() = failure == null
+    }
+
+    /** A completion; [task] is the snapshot it was completed from. */
+    @Serializable
+    @SerialName("complete")
+    data class Complete(
+        override val id: String,
+        val task: TodoistTask,
+        override val createdAtMillis: Long,
+    ) : PendingAction() {
+        override val sendable get() = true
+    }
+}
+
+/** How a failed send is handled. */
+enum class SendFailure {
+    /** No network, a timeout, rate limiting or a Todoist outage: keep it and try again later. */
+    Transient,
+
+    /** The token was rejected: stop, and send everything once a new token is entered. */
+    TokenRejected,
+
+    /** Todoist refused this action itself (a 4xx): retrying won't help. */
+    Rejected,
+}
+
+fun classifySendFailure(error: Throwable): SendFailure = when {
+    error is InvalidTokenException -> SendFailure.TokenRejected
+    error is TodoistHttpException && error.status in 400..499 && error.status != 408 && error.status != 429 ->
+        SendFailure.Rejected
+    else -> SendFailure.Transient
+}
+
+/** What a flush got through before it finished or stopped. */
+data class FlushResult(
+    /** Sent and accepted (including completes of tasks that no longer exist). */
+    val sent: List<PendingAction>,
+    /** Turned down for good: failed adds are kept and marked, completes are dropped. */
+    val rejected: List<PendingAction>,
+    /** Why it stopped early, with sendable actions left: [SendFailure.Transient] or [SendFailure.TokenRejected]. */
+    val stoppedBy: SendFailure? = null,
+)
+
+/**
+ * Sends the queue oldest first, one action at a time. [load] is re-read before each send, so an
+ * action removed meanwhile (REMOVE, UNDO) isn't sent. [onSent] / [onRejected] must take the
+ * action out of the sendable queue; each action is tried at most once per flush regardless.
+ *
+ * Stops at the first transient failure (later actions would very likely fail the same way, and
+ * order is kept) or a rejected token.
+ *
+ * Sending an action and recording the outcome can't be cancelled halfway (a replaced background
+ * job, a token change): an action Todoist accepted always leaves the queue, so it's never resent.
+ * Cancellation takes effect between actions.
+ */
+suspend fun flushPendingActions(
+    load: suspend () -> List<PendingAction>,
+    send: suspend (PendingAction) -> Result<Unit>,
+    onSent: suspend (PendingAction) -> Unit,
+    onRejected: suspend (PendingAction, Throwable) -> Unit,
+): FlushResult {
+    val tried = mutableSetOf<String>()
+    val sent = mutableListOf<PendingAction>()
+    val rejected = mutableListOf<PendingAction>()
+    while (true) {
+        val next = load().firstOrNull { it.sendable && it.id !in tried } ?: break
+        tried += next.id
+        val stop = withContext(NonCancellable) {
+            val error = send(next).exceptionOrNull()
+            if (error == null) {
+                onSent(next)
+                sent += next
+                return@withContext null
+            }
+            when (val kind = classifySendFailure(error)) {
+                SendFailure.Rejected -> {
+                    onRejected(next, error)
+                    rejected += next
+                    null
+                }
+                else -> kind
+            }
+        }
+        if (stop != null) return FlushResult(sent, rejected, stoppedBy = stop)
+    }
+    return FlushResult(sent, rejected)
+}
+
+/** The short reason shown on a failed add. */
+fun rejectionMessage(error: Throwable): String =
+    if (error is TodoistHttpException) "Todoist couldn't add this (error ${error.status})." else "Todoist couldn't add this."
+
+internal const val NOT_SYNCED_HEADER = "Not synced"
+
+/** Label in front of a rejected add's row, where a time would go. */
+internal const val FAILED_LABEL = "Failed"
+
+/** The NOT SYNCED section: queued adds as typed, oldest first; null when there are none. */
+fun buildNotSyncedSection(pending: List<PendingAction>): UpcomingSection? {
+    val adds = pending.filterIsInstance<PendingAction.Add>()
+    if (adds.isEmpty()) return null
+    val rows = adds.sortedBy { it.createdAtMillis }.map { add ->
+        UpcomingRow(
+            content = add.text,
+            timeLabel = if (add.failure != null) FAILED_LABEL else null,
+            isRecurring = false,
+            task = TodoistTask(id = add.id, content = add.text),
+            pendingAdd = add,
+        )
+    }
+    return UpcomingSection(header = NOT_SYNCED_HEADER, rows = rows)
+}
+
+/** Marks the rows of tasks completed here but not yet synced (shown struck through). */
+fun markPendingCompletions(sections: List<UpcomingSection>, pending: List<PendingAction>): List<UpcomingSection> {
+    val completing = pending.filterIsInstance<PendingAction.Complete>().map { it.task.id }.toSet()
+    if (completing.isEmpty()) return sections
+    return sections.map { section ->
+        section.copy(rows = section.rows.map { row -> if (row.task.id in completing) row.copy(completionPending = true) else row })
+    }
+}
+
+/** The Upcoming title: offline beats a pending count, which beats the refreshing ellipsis. */
+fun upcomingTitle(offline: Boolean, toSync: Int, refreshing: Boolean): String = when {
+    offline -> "Upcoming (offline)"
+    toSync > 0 -> "Upcoming · $toSync to sync"
+    refreshing -> "Upcoming…"
+    else -> "Upcoming"
+}

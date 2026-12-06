@@ -95,7 +95,7 @@ object ReminderAlertSignal {
 
 const val SYNC_JOB_KEY = "sync-reminders"
 
-/** The periodic background sync: refresh the Upcoming cache and re-plan reminder alerts. */
+/** The periodic background sync: send the offline queue, refresh the Upcoming cache and re-plan reminder alerts. */
 @LightJob(SYNC_JOB_KEY)
 val syncRemindersJob: LightJobHandler = { ctx, _ ->
     val token = runCatching { ctx.dataStore.data.first()[TodoistPreferences.API_TOKEN] }.getOrNull()
@@ -104,6 +104,8 @@ val syncRemindersJob: LightJobHandler = { ctx, _ ->
     } else {
         val api = TodoistApi()
         try {
+            // send what was queued offline first, so the fetch reflects it
+            OfflineSync.flush(PendingActionStore(ctx.dataStore), api, token)
             val tasks = api.getUpcomingTasks(token).getOrNull()
             if (tasks == null) {
                 LightJobResult.Retry

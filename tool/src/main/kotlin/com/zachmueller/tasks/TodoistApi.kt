@@ -6,6 +6,7 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -62,10 +63,14 @@ class TodoistApi {
      * Add a task using Todoist's quick-add parser, which extracts the due date
      * from natural language in the text (e.g. "Buy milk tomorrow 5pm"). This
      * mirrors the "+ Add task" box in the Todoist apps.
+     *
+     * [requestId] goes out as `X-Request-Id` so Todoist can drop a retry of a request it
+     * already applied (e.g. the response was lost when the connection dropped).
      */
-    suspend fun quickAdd(token: String, text: String): Result<Unit> = runCatching {
+    suspend fun quickAdd(token: String, text: String, requestId: String? = null): Result<Unit> = runCatching {
         val response = client.post("$BASE_URL/tasks/quick") {
             bearerAuth(token)
+            requestId?.let { header(REQUEST_ID_HEADER, it) }
             contentType(ContentType.Application.Json)
             setBody(QuickAddRequest(text = text.trim()))
         }
@@ -91,10 +96,13 @@ class TodoistApi {
 
     /**
      * Complete ("close") a task. For a recurring task Todoist moves it to its next
-     * occurrence instead of completing it for good.
+     * occurrence instead of completing it for good. [requestId]: see [quickAdd].
      */
-    suspend fun completeTask(token: String, taskId: String): Result<Unit> = runCatching {
-        val response = client.post("$BASE_URL/tasks/$taskId/close") { bearerAuth(token) }
+    suspend fun completeTask(token: String, taskId: String, requestId: String? = null): Result<Unit> = runCatching {
+        val response = client.post("$BASE_URL/tasks/$taskId/close") {
+            bearerAuth(token)
+            requestId?.let { header(REQUEST_ID_HEADER, it) }
+        }
         throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
     }
 
@@ -134,7 +142,7 @@ class TodoistApi {
         if (status == HttpStatusCode.Unauthorized || status == HttpStatusCode.Forbidden) {
             throw InvalidTokenException()
         }
-        throw IllegalStateException("Todoist HTTP ${status.value}: ${errorBody?.take(300).orEmpty()}")
+        throw TodoistHttpException(status.value, errorBody.orEmpty())
     }
 
     fun close() {
@@ -143,6 +151,7 @@ class TodoistApi {
 
     companion object {
         private const val BASE_URL = "https://api.todoist.com/api/v1"
+        private const val REQUEST_ID_HEADER = "X-Request-Id"
 
         // "overdue | 30 days" == overdue tasks OR anything due within 30 days.
         private const val UPCOMING_QUERY = "overdue | 30 days"
@@ -151,3 +160,7 @@ class TodoistApi {
 
 /** Thrown when Todoist rejects the token (401/403) so the UI can re-prompt. */
 internal class InvalidTokenException : Exception("Todoist rejected the API token.")
+
+/** Any other non-2xx answer from Todoist; [status] tells retryable (5xx, 429) from refused (4xx). */
+class TodoistHttpException(val status: Int, body: String) :
+    IllegalStateException("Todoist HTTP $status: ${body.take(300)}")

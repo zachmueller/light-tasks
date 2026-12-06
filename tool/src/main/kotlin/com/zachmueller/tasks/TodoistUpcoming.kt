@@ -29,6 +29,10 @@ data class UpcomingRow(
     val isRecurring: Boolean,
     /** The task behind the row, for opening its detail screen. */
     val task: TodoistTask,
+    /** Completed on this phone, not yet synced: shown struck through, with UNDO on its detail. */
+    val completionPending: Boolean = false,
+    /** Set for NOT SYNCED rows: a queued add, opened on its own screen (there's no task yet). */
+    val pendingAdd: PendingAction.Add? = null,
 )
 
 /** A dated group of rows with a rendered [header] ("Overdue", "Today", …). */

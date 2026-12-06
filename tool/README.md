@@ -9,11 +9,60 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    tasks come before timed ones, timed ones sort by time. Tasks without a due date aren't
    shown.
 2. **Add a task** with Todoist's natural-language quick add ("Buy milk tomorrow 5pm"),
-   from the **+** in the bottom bar.
+   from the **+** in the bottom bar. Works offline (see below).
 3. **Task detail**: tap a task to see its due date (and repeat pattern), priority, project,
-   labels and description, with a **COMPLETE** button that closes it in Todoist.
+   labels and description, with a **COMPLETE** button that closes it in Todoist. Works offline.
 
 Out of scope for v1: editing tasks, tasks without a due date.
+
+## Working offline (built 2026-12-07)
+
+Goal: adding and completing tasks work without a connection. They're queued on the phone and
+sent to Todoist once it's reachable again.
+
+### Behavior
+
+- **Everything goes through the queue**, online or not. Online, it's sent within a second or
+  so, so nothing looks different.
+- **Adding offline**: the task shows in a **NOT SYNCED** section, as typed, at the top of the
+  list (under REMINDERS, if any). Todoist reads the date out of the text only when it syncs.
+  After that, the task moves to its day.
+  - Tap it to see it, with **REMOVE** to drop it before it syncs.
+- **Completing offline**: the task stays where it is, **struck through**, until it syncs.
+  Completing a pinned task drops its pin straight away, as before.
+  - Tap it to see "Completed, not synced yet", with **UNDO**.
+  - A recurring task moves to its next date only after the sync (the phone can't work that out).
+- **Title**: "Upcoming (offline)" when Todoist can't be reached. Otherwise "Upcoming · N to
+  sync" while something is queued. Network errors no longer show a modal. A rejected token
+  still shows one, and the queue is kept and sent once a new token is entered.
+- **Refused by Todoist** (a 4xx other than 401/403/408/429):
+  - **Adds** stay in NOT SYNCED, labeled **Failed**, with the reason. They offer **RETRY** and
+    **REMOVE**, so the typed text is never lost.
+  - **Completes** are dropped. A 404 (the task was deleted elsewhere) counts as done.
+- **When the queue is sent**, oldest first:
+  - on every refresh (opening Tasks, returning to the list);
+  - when the phone gets a connection back while Tasks is open;
+  - from a one-off background job, enqueued whenever something is queued. WorkManager retries it
+    with backoff until the queue is through, so it goes even if Tasks is closed;
+  - at the start of each periodic background sync.
+- A queue send stops at the first network error (the rest would fail the same way) and keeps
+  the order.
+
+### How it's built
+
+- `OfflineQueue.kt` (pure, unit-tested): `PendingAction.Add` / `Complete`, failure
+  classification, the flush loop, the NOT SYNCED section and struck-through rows, and the title.
+- `OfflineSync.kt`: the queue in DataStore (`pending_actions_json`), a lock shared across the
+  process (the screen and a background job never send at once), and the `flush-queue` job.
+- **No double sends**: each action's id goes to Todoist as `X-Request-Id`. Sending an action and
+  removing it from the queue can't be cancelled halfway, so an accepted action is never resent.
+  Todoist's REST API documented `X-Request-Id` for dropping duplicates. Whether api/v1 honours it
+  on `/tasks/quick` is not yet verified. If not, a response lost on a dropping connection could
+  still add a task twice.
+- `lighttool.toml` adds `ACCESS_NETWORK_STATE` (a normal permission, granted at install) for
+  `LightConnectivity`. Without it the app still works; it only notices it's offline when a
+  request fails.
+- **Known edge**: REMOVE or UNDO pressed while that very action is being sent can't stop it.
 
 ## Reminders (built 2026-12-07)
 
@@ -113,11 +162,13 @@ later LightOS. When it is, add the request back:
 | File | Role |
 | --- | --- |
 | `HomeScreen.kt` | Compose UI. Opens text entry with `editText` (the phone's keyboard app) when the view model asks. |
-| `TasksViewModel.kt` | State machine: token prompt → loading → Upcoming; cache-first, refresh on show; error modals. |
+| `TasksViewModel.kt` | State machine: token prompt → loading → Upcoming; cache-first; each refresh sends the queue, then fetches. |
 | `TodoistApi.kt` | Ktor + OkHttp client for Todoist's `api/v1` (bundled by `:sdk:client`). |
 | `TodoistModels.kt` | The few task fields the tool uses; unknown fields are ignored. |
 | `TodoistUpcoming.kt` | Pure, Android-free grouping/sorting and due/priority formatting (unit-tested). |
-| `TaskDetailScreen.kt` | Task detail: COMPLETE (`POST /tasks/{id}/close`), plus SNOOZE / DISMISS for pinned tasks; returns a `TaskDetailResult`. |
+| `TaskDetailScreen.kt` | Task detail: COMPLETE (queued), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
+| `PendingAddScreen.kt` | A queued add from NOT SYNCED: REMOVE, plus RETRY if Todoist refused it. |
+| `OfflineQueue.kt` / `OfflineSync.kt` | The offline queue: pure logic, then DataStore, the flush lock and the background `flush-queue` job. |
 | `SettingsScreen.kt` | Snooze, sync interval, Todoist token. |
 | `Reminders.kt` | Pure reminder logic: fire times, alert ids, planning/reconciling, pins, snooze (unit-tested). |
 | `ReminderSync.kt` / `ReminderStore.kt` | Scheduling against `LightNotifications`, the background job, and DataStore state. |
@@ -126,8 +177,6 @@ later LightOS. When it is, add the request back:
 Behavior worth knowing:
 
 - **Token**: entered once on first launch (password field). A 401/403 clears it and re-prompts.
-- **Failed add**: on a network error the typed text is kept and the editor reopens with it
-  after the error is dismissed, so nothing has to be retyped.
 - **Refresh**: on every return to the screen (not when coming back from the editor).
   The title shows "Upcoming…" while a refresh is running.
 
@@ -140,6 +189,7 @@ Behavior worth knowing:
   paginated (`{ results, next_cursor }`); the client follows the cursor.
 - **Add**: `POST /tasks/quick` with `{ "text": "..." }` (natural-language parsing).
 - **Complete**: `POST /tasks/{id}/close` (recurring tasks move to their next date).
+- Both send `X-Request-Id: <queued action id>` (see Working offline).
 - **Projects**: `GET /projects`, paginated like tasks; used only for names (verified 2026-12-07).
 - **Reminders**: `GET /reminders`, paginated (verified 2026-12-07: 20 on this account).
   Single task: `GET /tasks/{id}` (404 when deleted, `checked` when completed).
@@ -166,7 +216,9 @@ Behavior worth knowing:
 ```
 
 Covers JSON decoding of the v1 task shape and the Upcoming grouping (overdue first,
-per-day buckets, all-day before timed, timezone conversion, undated tasks excluded).
+per-day buckets, all-day before timed, timezone conversion, undated tasks excluded). Also the
+reminder logic, and the offline queue: send order, stopping on network errors, what's kept or
+dropped when Todoist refuses an action, the NOT SYNCED section and the title.
 
 ## History
 

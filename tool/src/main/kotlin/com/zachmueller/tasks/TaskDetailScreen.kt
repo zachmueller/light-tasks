@@ -19,7 +19,6 @@ import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
-import com.thelightphone.sdk.ui.LightFullscreenModal
 import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightScrollView
 import com.thelightphone.sdk.ui.LightText
@@ -42,7 +41,11 @@ import com.thelightphone.sdk.ui.lightClickable
 
 /** What happened on the detail screen; nothing is returned on a plain back. */
 sealed class TaskDetailResult {
+    /** Queue the completion; the home screen sends it (now, or once back online). */
     data object Completed : TaskDetailResult()
+
+    /** Take back a completion that hasn't synced yet. */
+    data object UndoComplete : TaskDetailResult()
 
     /** Unpin a fired reminder (phone only; Todoist is unchanged). */
     data object Dismissed : TaskDetailResult()
@@ -52,20 +55,14 @@ sealed class TaskDetailResult {
 }
 
 data class TaskDetailUiState(
-    val completing: Boolean = false,
     /** Showing the snooze choices (snooze setting: ask each time). */
     val choosingSnooze: Boolean = false,
-    val errorModal: String? = null,
-    /** Set when the screen should close with this result (e.g. Todoist confirmed a completion). */
+    /** Set when the screen should close with this result. */
     val result: TaskDetailResult? = null,
-    /** The token was rejected: close and let the home screen re-prompt for it. */
-    val tokenRejected: Boolean = false,
 )
 
 class TaskDetailViewModel(
-    private val task: TodoistTask,
-    private val dataStore: DataStore<Preferences>,
-    private val api: TodoistApi = TodoistApi(),
+    dataStore: DataStore<Preferences>,
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
 ) : LightViewModel<TaskDetailResult>() {
@@ -74,28 +71,10 @@ class TaskDetailViewModel(
     private val _uiState = MutableStateFlow(TaskDetailUiState())
     val uiState: StateFlow<TaskDetailUiState> = _uiState.asStateFlow()
 
-    fun complete() {
-        if (_uiState.value.completing) return
-        _uiState.update { it.copy(completing = true) }
-        viewModelScope.launch {
-            val token = runCatching { dataStore.data.first()[TodoistPreferences.API_TOKEN] }.getOrNull()
-            val result = token?.takeIf { it.isNotBlank() }
-                ?.let { api.completeTask(it, task.id) }
-                ?: Result.failure(InvalidTokenException())
-            result.fold(
-                onSuccess = { _uiState.update { it.copy(completing = false, result = TaskDetailResult.Completed) } },
-                onFailure = { error ->
-                    _uiState.update {
-                        it.copy(
-                            completing = false,
-                            errorModal = if (error is InvalidTokenException) TOKEN_ERROR_MESSAGE else NETWORK_ERROR_MESSAGE,
-                            tokenRejected = error is InvalidTokenException,
-                        )
-                    }
-                },
-            )
-        }
-    }
+    // queued rather than sent here, so it works offline; the home screen syncs it
+    fun complete() = _uiState.update { it.copy(result = TaskDetailResult.Completed) }
+
+    fun undoComplete() = _uiState.update { it.copy(result = TaskDetailResult.UndoComplete) }
 
     fun dismissReminder() = _uiState.update { it.copy(result = TaskDetailResult.Dismissed) }
 
@@ -120,29 +99,25 @@ class TaskDetailViewModel(
         return true
     }
 
-    fun dismissError() = _uiState.update { it.copy(errorModal = null) }
-
-    override fun onCleared() {
-        super.onCleared()
-        api.close()
-    }
 }
 
 /**
  * One task's details, with COMPLETE. A task pinned by a fired reminder ([pinned]) also gets
- * SNOOZE and DISMISS. Returns a [TaskDetailResult] to the home screen.
+ * SNOOZE and DISMISS. A task completed here but not yet synced ([completionPending]) gets only
+ * UNDO. Returns a [TaskDetailResult] to the home screen.
  */
 class TaskDetailScreen(
     sealedActivity: SealedLightActivity,
     private val task: TodoistTask,
     private val projectName: String?,
     private val pinned: Boolean,
+    private val completionPending: Boolean = false,
 ) : LightScreen<TaskDetailResult, TaskDetailViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<TaskDetailViewModel>
         get() = TaskDetailViewModel::class.java
 
-    override fun createViewModel(): TaskDetailViewModel = TaskDetailViewModel(task, lightContext.dataStore)
+    override fun createViewModel(): TaskDetailViewModel = TaskDetailViewModel(lightContext.dataStore)
 
     @Composable
     override fun Content() {
@@ -181,6 +156,7 @@ class TaskDetailScreen(
                             variant = LightTextVariant.Heading,
                             modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                         )
+                        if (completionPending) DetailLine("Status", COMPLETION_PENDING_STATUS)
                         detailLines(task, projectName, LocalDate.now()).forEach { (label, value) ->
                             DetailLine(label, value)
                         }
@@ -194,7 +170,13 @@ class TaskDetailScreen(
                     }
 
                     LightBottomBar(
-                        items = if (pinned) {
+                        items = if (completionPending) {
+                            listOf(
+                                null,
+                                LightBarButton.Text(text = "UNDO", onClick = viewModel::undoComplete),
+                                null,
+                            )
+                        } else if (pinned) {
                             // three words don't fit the bar on the LP3, so pinned tasks get icons
                             listOf(
                                 LightBarButton.LightIcon(
@@ -208,7 +190,7 @@ class TaskDetailScreen(
                                     contentDescription = "Dismiss reminder",
                                 ),
                                 LightBarButton.LightIcon(
-                                    icon = if (state.completing) LightIcons.ELLIPSES else LightIcons.ACCEPT,
+                                    icon = LightIcons.ACCEPT,
                                     onClick = viewModel::complete,
                                     contentDescription = "Complete",
                                 ),
@@ -216,10 +198,7 @@ class TaskDetailScreen(
                         } else {
                             listOf(
                                 null,
-                                LightBarButton.Text(
-                                    text = if (state.completing) "COMPLETING…" else "COMPLETE",
-                                    onClick = viewModel::complete,
-                                ),
+                                LightBarButton.Text(text = "COMPLETE", onClick = viewModel::complete),
                                 null,
                             )
                         },
@@ -229,21 +208,12 @@ class TaskDetailScreen(
                 if (state.choosingSnooze) {
                     SnoozeChoices(onChoose = viewModel::snoozeFor, onCancel = viewModel::cancelSnoozeChoice)
                 }
-
-                state.errorModal?.let { message ->
-                    LightFullscreenModal(
-                        message = message,
-                        onClose = {
-                            viewModel.dismissError()
-                            // the home screen re-prompts for the token on its next refresh
-                            if (state.tokenRejected) goBack()
-                        },
-                    )
-                }
             }
         }
     }
 }
+
+internal const val COMPLETION_PENDING_STATUS = "Completed, not synced yet"
 
 /** The label/value lines under the title, skipping anything the task doesn't have. */
 internal fun detailLines(task: TodoistTask, projectName: String?, today: LocalDate): List<Pair<String, String>> =

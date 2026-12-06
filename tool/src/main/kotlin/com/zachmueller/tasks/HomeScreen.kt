@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import android.util.Log
 import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightWork
@@ -32,19 +33,32 @@ import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 @InitialScreen
 class HomeScreen(private val sealedActivity: SealedLightActivity) :
     LightScreen<Unit, TasksViewModel>(sealedActivity) {
 
-
-
     override val viewModelClass: Class<TasksViewModel>
         get() = TasksViewModel::class.java
 
-    override fun createViewModel(): TasksViewModel =
-        TasksViewModel(lightContext.dataStore, lightContext.notifications, sealedActivity.vibrator)
+    override fun createViewModel(): TasksViewModel {
+        val context = lightContext
+        return TasksViewModel(
+            dataStore = context.dataStore,
+            notifications = context.notifications,
+            vibrator = sealedActivity.vibrator,
+            networkConnected = context.connectivity.observeNetworkStatus()
+                .map { it.isConnected }
+                .distinctUntilChanged()
+                // without ACCESS_NETWORK_STATE there's no status: failed requests still say "offline"
+                .catch { Log.w("HomeScreen", "no network status", it) },
+            scheduleBackgroundFlush = { LightWork.enqueue(context, FLUSH_JOB_KEY) },
+        )
+    }
 
     @Composable
     override fun Content() {
@@ -77,9 +91,9 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
                         }
                     }
 
-                    is TextInputRequest.AddTask -> editText(
+                    TextInputRequest.AddTask -> editText(
                         title = "Add Task",
-                        text = request.draft,
+                        text = "",
                         singleLine = true,
                         submitLabel = "ADD",
                     ) { result ->
@@ -101,17 +115,28 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
                     is TasksMode.Loading -> CenteredMessage(title = "Tasks", message = "Loading…")
                     is TasksMode.Upcoming -> UpcomingContent(
                         sections = mode.sections,
-                        refreshing = state.refreshing,
+                        title = upcomingTitle(state.offline, state.toSync, state.refreshing),
+                        emptyMessage = if (state.offline) OFFLINE_EMPTY_MESSAGE else EMPTY_MESSAGE,
                         onAdd = viewModel::openAddTask,
                         onOpenSettings = {
                             navigateTo(::SettingsScreen) { result ->
                                 if (result is SettingsResult.TokenChanged) viewModel.onTokenChanged()
                             }
                         },
-                        onOpenTask = { task ->
-                            val pinned = task.id in state.pinnedTaskIds
-                            navigateTo({ TaskDetailScreen(it, task, state.projectNames[task.projectId], pinned) }) { result ->
-                                viewModel.onDetailResult(task, result)
+                        onOpenRow = { row ->
+                            val add = row.pendingAdd
+                            if (add != null) {
+                                navigateTo({ PendingAddScreen(it, add) }) { result ->
+                                    viewModel.onPendingAddResult(add, result)
+                                }
+                            } else {
+                                val task = row.task
+                                val pinned = task.id in state.pinnedTaskIds
+                                navigateTo({
+                                    TaskDetailScreen(it, task, state.projectNames[task.projectId], pinned, row.completionPending)
+                                }) { result ->
+                                    viewModel.onDetailResult(task, result)
+                                }
                             }
                         },
                     )
@@ -128,17 +153,21 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
     }
 }
 
+private const val EMPTY_MESSAGE = "Nothing scheduled.\nAdd a task to get started."
+private const val OFFLINE_EMPTY_MESSAGE = "Nothing to show offline.\nTasks you add sync once you're connected."
+
 @Composable
 private fun UpcomingContent(
     sections: List<UpcomingSection>,
-    refreshing: Boolean,
+    title: String,
+    emptyMessage: String,
     onAdd: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenTask: (TodoistTask) -> Unit,
+    onOpenRow: (UpcomingRow) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LightTopBar(
-            center = LightTopBarCenter.Text(if (refreshing) "Upcoming…" else "Upcoming"),
+            center = LightTopBarCenter.Text(title),
             modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
         )
 
@@ -151,7 +180,7 @@ private fun UpcomingContent(
                 contentAlignment = Alignment.Center,
             ) {
                 LightText(
-                    text = "Nothing scheduled.\nAdd a task to get started.",
+                    text = emptyMessage,
                     variant = LightTextVariant.Copy,
                     align = TextAlign.Center,
                     lighten = true,
@@ -174,7 +203,7 @@ private fun UpcomingContent(
                             bottom = 0.25f.gridUnitsAsDp(),
                         ),
                     )
-                    section.rows.forEach { row -> TaskRow(row, onClick = { onOpenTask(row.task) }) }
+                    section.rows.forEach { row -> TaskRow(row, onClick = { onOpenRow(row) }) }
                 }
             }
         }
@@ -206,6 +235,9 @@ private fun TaskRow(row: UpcomingRow, onClick: () -> Unit) {
     LightText(
         text = label,
         variant = LightTextVariant.Copy,
+        // completed here, not yet synced
+        strikethrough = row.completionPending,
+        lighten = row.completionPending,
         modifier = Modifier
             .fillMaxWidth()
             .lightClickable(onClick = onClick)
