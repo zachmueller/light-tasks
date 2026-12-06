@@ -52,6 +52,8 @@ data class TasksUiState(
     val errorModal: String? = null,
     /** Project id → name, for the detail screen. May be empty if projects couldn't be fetched. */
     val projectNames: Map<String, String> = emptyMap(),
+    /** What the add form picks from: the last fetch, cached (empty until one has worked). */
+    val lookups: Lookups = Lookups(),
     /** Task ids currently pinned by a fired reminder (their detail screen offers SNOOZE/DISMISS). */
     val pinnedTaskIds: Set<String> = emptySet(),
     /** The last try to reach Todoist failed for lack of a connection (or the phone reports none). */
@@ -63,8 +65,6 @@ data class TasksUiState(
 /** A text editor the screen should open (via `editText`) on the view model's behalf. */
 sealed class TextInputRequest {
     data object Token : TextInputRequest()
-
-    data object AddTask : TextInputRequest()
 }
 
 internal const val TOKEN_ERROR_MESSAGE =
@@ -189,8 +189,14 @@ class TasksViewModel(
             askForToken()
             return
         }
-        val cachedProjects = prefs?.get(TodoistPreferences.PROJECT_NAMES_JSON)?.let(::decodeProjectNames)
-        if (cachedProjects != null) _uiState.update { it.copy(projectNames = cachedProjects) }
+        val cachedLookups = prefs?.get(TodoistPreferences.LOOKUPS_JSON)?.let(::decodeLookups)
+        if (cachedLookups != null) {
+            _uiState.update { it.copy(lookups = cachedLookups, projectNames = cachedLookups.projectNames) }
+        } else {
+            // cached before the add form existed
+            val cachedProjects = prefs?.get(TodoistPreferences.PROJECT_NAMES_JSON)?.let(::decodeProjectNames)
+            if (cachedProjects != null) _uiState.update { it.copy(projectNames = cachedProjects) }
+        }
         // show cached tasks immediately (works offline), then refresh over them
         val cached = prefs?.get(TodoistPreferences.TASKS_JSON)?.let(::decodeTasks)
         if (cached != null) {
@@ -224,15 +230,20 @@ class TasksViewModel(
         }
     }
 
-    fun openAddTask() = requestInput(TextInputRequest.AddTask)
-
-    /** Queue the add (it shows under NOT SYNCED) and send it now if Todoist is reachable. */
-    fun submitTask(raw: String) {
-        val text = raw.trim()
+    /** Queue the add form's task (it shows under NOT SYNCED) and send it now if Todoist is reachable. */
+    fun submitDraft(draft: TaskDraft) {
+        val text = draft.title.trim()
         if (text.isEmpty()) return
         if (token == null) return askForToken()
         viewModelScope.launch {
-            queue.add(PendingAction.Add(id = newId(), text = text, createdAtMillis = clock()))
+            queue.add(
+                PendingAction.Add(
+                    id = newId(),
+                    text = text,
+                    createdAtMillis = clock(),
+                    draft = draft.copy(title = text).takeIf { it.hasPicks },
+                ),
+            )
             syncQueue()
         }
     }
@@ -362,13 +373,14 @@ class TasksViewModel(
         }
 
         val fetched = coroutineScope {
-            // project names are a nice-to-have: their failure never fails the refresh
-            val projects = async { api.getProjects(currentToken).getOrNull() }
+            // projects, labels etc. are a nice-to-have: their failure never fails the refresh
+            val lookups = async {
+                api.getLookups(currentToken).onFailure { Log.w(TAG, "couldn't fetch projects/labels", it) }.getOrNull()
+            }
             val fetched = api.getUpcomingTasks(currentToken)
-            projects.await()?.let { list ->
-                val names = list.associate { it.id to it.name }
-                persistProjectNames(names)
-                _uiState.update { it.copy(projectNames = names) }
+            lookups.await()?.let { fresh ->
+                persistLookups(fresh)
+                _uiState.update { it.copy(lookups = fresh, projectNames = fresh.projectNames) }
             }
             fetched
         }
@@ -458,9 +470,12 @@ class TasksViewModel(
     private fun decodeProjectNames(raw: String): Map<String, String>? =
         runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
 
-    private suspend fun persistProjectNames(names: Map<String, String>) {
+    private fun decodeLookups(raw: String): Lookups? =
+        runCatching { json.decodeFromString<Lookups>(raw) }.getOrNull()
+
+    private suspend fun persistLookups(lookups: Lookups) {
         runCatching {
-            dataStore.edit { prefs -> prefs[TodoistPreferences.PROJECT_NAMES_JSON] = json.encodeToString(names) }
+            dataStore.edit { prefs -> prefs[TodoistPreferences.LOOKUPS_JSON] = json.encodeToString(lookups) }
         }
     }
 

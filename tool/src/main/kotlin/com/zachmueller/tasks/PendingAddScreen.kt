@@ -25,6 +25,7 @@ import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
+import java.time.LocalDate
 
 /** What happened to a queued add; nothing is returned on a plain back. */
 sealed class PendingAddResult {
@@ -38,11 +39,13 @@ sealed class PendingAddResult {
 class PendingAddViewModel : LightViewModel<PendingAddResult>()
 
 internal const val PENDING_ADD_STATUS = "Not synced yet. Todoist will read the date from the text when it syncs."
+internal const val PENDING_ADD_WITH_PICKS_STATUS = "Not synced yet."
 
 /** A task added on the phone that Todoist hasn't accepted yet, opened from NOT SYNCED. */
 class PendingAddScreen(
     sealedActivity: SealedLightActivity,
     private val add: PendingAction.Add,
+    private val lookups: Lookups,
 ) : LightScreen<PendingAddResult, PendingAddViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<PendingAddViewModel>
@@ -82,10 +85,19 @@ class PendingAddScreen(
                             variant = LightTextVariant.Heading,
                             modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                         )
+                        add.draft?.let { draft ->
+                            draftLines(draft, lookups, LocalDate.now()).forEach { (label, value) ->
+                                Column(modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp())) {
+                                    LightText(text = label, variant = LightTextVariant.Detail, lighten = true)
+                                    LightText(text = value, variant = LightTextVariant.Copy)
+                                }
+                            }
+                        }
                         LightText(
-                            text = add.failure ?: PENDING_ADD_STATUS,
+                            text = add.failure ?: if (add.draft?.due != null) PENDING_ADD_WITH_PICKS_STATUS else PENDING_ADD_STATUS,
                             variant = LightTextVariant.Copy,
                             lighten = true,
+                            modifier = Modifier.padding(top = 0.5f.gridUnitsAsDp()),
                         )
                     }
 

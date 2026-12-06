@@ -8,12 +8,77 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    30 days, grouped by day ("Today", "Tomorrow", "Fri, Jul 10", …). Within a day, all-day
    tasks come before timed ones, timed ones sort by time. Tasks without a due date aren't
    shown.
-2. **Add a task** with Todoist's natural-language quick add ("Buy milk tomorrow 5pm"),
-   from the **+** in the bottom bar. Works offline (see below).
+2. **Add a task** from the **+** in the bottom bar: type the title, then pick project/section,
+   due date (time, repeat), assignee, labels and description on a form. Todoist still reads
+   the title with quick add ("Buy milk tomorrow 5pm"); picks win. Works offline (see below).
 3. **Task detail**: tap a task to see its due date (and repeat pattern), priority, project,
    labels and description, with a **COMPLETE** button that closes it in Todoist. Works offline.
 
-Out of scope for v1: editing tasks, tasks without a due date.
+Out of scope for v1: editing tasks, tasks without a due date (they can be added, but don't
+show in the list).
+
+## Adding tasks (built 2026-12-07)
+
+Goal: set a task's metadata with selectors, since the phone can't show what Todoist will
+parse out of the typed text.
+
+### Behavior
+
+- **+** opens the keyboard for the title (**NEXT**), then the **New task** form. Backing out
+  of the keyboard with nothing typed cancels. **ADD** queues the task (as before, it shows
+  under NOT SYNCED until Todoist has it).
+- Form rows (tap to change): **Title**, **Project**, **Due**, **Assignee** (only for a shared
+  project picked on the form), **Labels**, **Description**. Nothing is preset: Project and Due
+  start "Not set".
+- **The title is still parsed.** It goes through quick add, so "Call mom tomorrow #Family @phone"
+  still works. Anything picked on the form wins over what the title said; picked labels are
+  *added* to labels written in the title.
+- **Project**: Inbox first, then projects in Todoist's order, sub-projects indented. Picking a
+  project with sections opens its sections ("No section" first). Changing project drops an
+  assignee who isn't in the new one.
+- **Due** shows Date / Time / Repeat, with **CLEAR** (no date) and **DONE**. With no date yet,
+  tapping Due opens the calendar straight away.
+  - **Date**: Today / Tomorrow / Next week (next Monday) above a month calendar
+    (Sunday first, ‹ › for months, today underlined, past days dimmed but pickable).
+  - **Time**: scrolling hours (1–12) and minutes (00–59) plus AM/PM; **SET**, or **CLEAR** for
+    all day. Picking a time with no date means today.
+  - **Repeat**: Never / Every day / Every weekday / Every week on <day> / Every month on the
+    <nth> / Every year on <date>, all anchored on the picked date.
+- **Assignee**: Unassigned, Me, then the project's active members by name.
+- **Labels**: a checklist of Todoist's labels, plus **New label…** (typed; a name Todoist
+  already has just gets checked). New labels are created in Todoist when the task syncs.
+- **Description**: multi-line text.
+- A queued add's NOT SYNCED screen lists its picks. If Todoist created the task but refused a
+  pick (say, the assignee), the add is marked **Failed** with "Added to Todoist, but…";
+  **RETRY** applies the remaining picks, **REMOVE** keeps the task as Todoist has it.
+
+### How it's built
+
+- **Lookups** (`Lookups.kt`, pure): projects, sections, labels, collaborators and the user,
+  from one `POST /sync` (`sync_token=*`, `resource_types` projects/sections/labels/collaborators/user)
+  run alongside every list refresh, replacing the old `GET /projects`. Cached in DataStore
+  (`lookups_json`), so the form works offline from the last fetch; archived/deleted items dropped.
+- **Draft and sending** (`NewTask.kt`, pure): `TaskDraft` rides on the queued `PendingAction.Add`.
+  `sendAdd` runs, skipping what wasn't picked:
+  1. `POST /tasks/quick` with the title;
+  2. `POST /labels` for each new label (a refusal is ignored: it most likely exists already);
+  3. `POST /tasks/{id}/move` with the section, else the project;
+  4. `POST /tasks/{id}` with due, assignee, labels (parsed ∪ picked) and description.
+  Progress (`AddProgress`: task id, parsed labels, steps done) is saved after each step, so a send
+  cut off halfway resumes and never creates the task twice. Steps 2–4 send their own stable
+  `X-Request-Id` (a name-based UUID of the action id and step).
+- **Due fields**: a one-off date goes as `due_date`, a timed one as `due_datetime` (UTC). A repeat
+  goes as an English `due_string`, laid out as Todoist's help recommends (pattern, then time, then
+  start date): "every mon at 17:00 starting on Dec 14 2026", "every 14th …", "every Dec 14 …",
+  "every workday …".
+- `assignee_id` is sent as a number when the id is numeric (Todoist documents it as an integer).
+- **UI**: `AddTaskScreen.kt` (form + `AddTaskViewModel`, whose picker rules are unit-tested) and
+  `AddTaskPickers.kt` (pickers drawn over the form; back closes the top one; selection is shown
+  inverted).
+- Adds queued by an older build (no draft) still send as a plain quick add.
+
+Verified on the phone 2026-12-07 with a real account: the `/sync` lookups load, and adds using
+the form's pickers come out in Todoist as picked.
 
 ## Working offline (built 2026-12-07)
 
@@ -162,6 +227,9 @@ later LightOS. When it is, add the request back:
 | File | Role |
 | --- | --- |
 | `HomeScreen.kt` | Compose UI. Opens text entry with `editText` (the phone's keyboard app) when the view model asks. |
+| `AddTaskScreen.kt` / `AddTaskPickers.kt` | The add form and its pickers (project/section, due date/time/repeat, assignee, labels). |
+| `NewTask.kt` | Pure: the draft, due fields and repeat phrases, calendar/time helpers, the multi-step send (unit-tested). |
+| `Lookups.kt` | Pure: projects/sections/labels/collaborators from `/sync`, ordered for the pickers (unit-tested). |
 | `TasksViewModel.kt` | State machine: token prompt → loading → Upcoming; cache-first; each refresh sends the queue, then fetches. |
 | `TodoistApi.kt` | Ktor + OkHttp client for Todoist's `api/v1` (bundled by `:sdk:client`). |
 | `TodoistModels.kt` | The few task fields the tool uses; unknown fields are ignored. |
@@ -172,7 +240,7 @@ later LightOS. When it is, add the request back:
 | `SettingsScreen.kt` | Snooze, sync interval, Todoist token. |
 | `Reminders.kt` | Pure reminder logic: fire times, alert ids, planning/reconciling, pins, snooze (unit-tested). |
 | `ReminderSync.kt` / `ReminderStore.kt` | Scheduling against `LightNotifications`, the background job, and DataStore state. |
-| `TodoistPreferences.kt` | DataStore keys: the API token and a JSON cache of the last fetch (so the list renders offline). |
+| `TodoistPreferences.kt` | DataStore keys: the API token, and JSON caches of the last fetch and the lookups (so the list and form work offline). |
 
 Behavior worth knowing:
 
@@ -187,10 +255,12 @@ Behavior worth knowing:
 - **Upcoming**: `GET /tasks/filter?query=overdue | 30 days`. The `query` param is ignored on
   plain `/tasks`, so the dedicated `/tasks/filter` endpoint is required. Responses are
   paginated (`{ results, next_cursor }`); the client follows the cursor.
-- **Add**: `POST /tasks/quick` with `{ "text": "..." }` (natural-language parsing).
+- **Add**: `POST /tasks/quick` with `{ "text": "..." }` (natural-language parsing; returns the
+  task). Then, for form picks: `POST /tasks/{id}/move` (`project_id` or `section_id`; the update
+  endpoint can't change them), `POST /tasks/{id}` (update), `POST /labels`.
+- **Lookups**: `POST /sync` with `sync_token=*` and `resource_types` (see Adding tasks).
 - **Complete**: `POST /tasks/{id}/close` (recurring tasks move to their next date).
 - Both send `X-Request-Id: <queued action id>` (see Working offline).
-- **Projects**: `GET /projects`, paginated like tasks; used only for names (verified 2026-12-07).
 - **Reminders**: `GET /reminders`, paginated (verified 2026-12-07: 20 on this account).
   Single task: `GET /tasks/{id}` (404 when deleted, `checked` when completed).
 - **`due.date`** is `yyyy-MM-dd` (all-day) or `yyyy-MM-ddTHH:mm:ss[Z|±offset]` (timed);
@@ -218,7 +288,9 @@ Behavior worth knowing:
 Covers JSON decoding of the v1 task shape and the Upcoming grouping (overdue first,
 per-day buckets, all-day before timed, timezone conversion, undated tasks excluded). Also the
 reminder logic, and the offline queue: send order, stopping on network errors, what's kept or
-dropped when Todoist refuses an action, the NOT SYNCED section and the title.
+dropped when Todoist refuses an action, the NOT SYNCED section and the title. And the add form:
+lookups ordering, the form's picker rules, due fields and repeat phrases, the calendar grid,
+12-hour times, and the multi-step send (order, resuming, refused steps).
 
 ## History
 

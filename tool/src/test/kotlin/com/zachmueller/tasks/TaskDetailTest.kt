@@ -98,13 +98,12 @@ class TaskDetailTest {
     }
 
     @Test
-    fun decodesProjectPages() {
+    fun decodesProjectsFromASync() {
         val payload = """
-            { "results": [ { "id": "p1", "name": "Inbox", "color": "grey", "is_favorite": false } ],
-              "next_cursor": "next" }
+            { "projects": [ { "id": "p1", "name": "Inbox", "color": "grey", "inbox_project": true, "child_order": 0 } ],
+              "sync_token": "next", "full_sync": true }
         """.trimIndent()
-        val page = json.decodeFromString<ProjectPage>(payload)
-        assertEquals(listOf(TodoistProject(id = "p1", name = "Inbox")), page.results)
-        assertEquals("next", page.nextCursor)
+        val sync = json.decodeFromString<SyncResponse>(payload)
+        assertEquals(listOf(TodoistProject(id = "p1", name = "Inbox", inboxProject = true)), sync.projects)
     }
 }

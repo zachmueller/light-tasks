@@ -5,6 +5,7 @@ import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
@@ -13,6 +14,7 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.parameters
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
@@ -27,7 +29,12 @@ import kotlinx.serialization.json.Json
  * targets `/api/v1`.
  */
 class TodoistApi {
-    private val json = Json { ignoreUnknownKeys = true }
+    // explicitNulls = false: request bodies leave unset fields out instead of sending null
+    // (an update with `"due_string": null` would clear the due date)
+    private val json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+    }
 
     private val client = HttpClient(OkHttp) {
         install(ContentNegotiation) {
@@ -62,12 +69,12 @@ class TodoistApi {
     /**
      * Add a task using Todoist's quick-add parser, which extracts the due date
      * from natural language in the text (e.g. "Buy milk tomorrow 5pm"). This
-     * mirrors the "+ Add task" box in the Todoist apps.
+     * mirrors the "+ Add task" box in the Todoist apps. Returns the created task.
      *
      * [requestId] goes out as `X-Request-Id` so Todoist can drop a retry of a request it
      * already applied (e.g. the response was lost when the connection dropped).
      */
-    suspend fun quickAdd(token: String, text: String, requestId: String? = null): Result<Unit> = runCatching {
+    suspend fun quickAdd(token: String, text: String, requestId: String? = null): Result<TodoistTask> = runCatching {
         val response = client.post("$BASE_URL/tasks/quick") {
             bearerAuth(token)
             requestId?.let { header(REQUEST_ID_HEADER, it) }
@@ -75,23 +82,59 @@ class TodoistApi {
             setBody(QuickAddRequest(text = text.trim()))
         }
         throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+        response.body<TodoistTask>()
     }
 
-    /** All of the user's projects (id → name is all the tool needs). Paginated like tasks. */
-    suspend fun getProjects(token: String): Result<List<TodoistProject>> = runCatching {
-        val projects = mutableListOf<TodoistProject>()
-        var cursor: String? = null
-        do {
-            val response = client.get("$BASE_URL/projects") {
+    /** Move a task to a project, or to a section (which sets its project too). */
+    suspend fun moveTask(token: String, taskId: String, move: MoveTaskRequest, requestId: String? = null): Result<Unit> =
+        runCatching {
+            val response = client.post("$BASE_URL/tasks/$taskId/move") {
                 bearerAuth(token)
-                cursor?.let { parameter("cursor", it) }
+                requestId?.let { header(REQUEST_ID_HEADER, it) }
+                contentType(ContentType.Application.Json)
+                setBody(move)
             }
             throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
-            val page: ProjectPage = response.body()
-            projects += page.results
-            cursor = page.nextCursor
-        } while (cursor != null)
-        projects
+        }
+
+    /** Change the fields set in [update]; the rest of the task is left alone. */
+    suspend fun updateTask(token: String, taskId: String, update: UpdateTaskRequest, requestId: String? = null): Result<Unit> =
+        runCatching {
+            val response = client.post("$BASE_URL/tasks/$taskId") {
+                bearerAuth(token)
+                requestId?.let { header(REQUEST_ID_HEADER, it) }
+                contentType(ContentType.Application.Json)
+                setBody(update)
+            }
+            throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+        }
+
+    /** Create a personal label. */
+    suspend fun createLabel(token: String, name: String, requestId: String? = null): Result<Unit> = runCatching {
+        val response = client.post("$BASE_URL/labels") {
+            bearerAuth(token)
+            requestId?.let { header(REQUEST_ID_HEADER, it) }
+            contentType(ContentType.Application.Json)
+            setBody(CreateLabelRequest(name = name))
+        }
+        throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+    }
+
+    /**
+     * Everything the add form picks from: projects, sections, labels, collaborators of shared
+     * projects and the user, in one full `POST /sync` (`sync_token=*`). Archived and deleted
+     * items are filtered out by [Lookups].
+     */
+    suspend fun getLookups(token: String): Result<Lookups> = runCatching {
+        val response = client.submitForm(
+            url = "$BASE_URL/sync",
+            formParameters = parameters {
+                append("sync_token", "*")
+                append("resource_types", LOOKUP_RESOURCE_TYPES)
+            },
+        ) { bearerAuth(token) }
+        throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+        Lookups.from(response.body<SyncResponse>())
     }
 
     /**
@@ -155,6 +198,8 @@ class TodoistApi {
 
         // "overdue | 30 days" == overdue tasks OR anything due within 30 days.
         private const val UPCOMING_QUERY = "overdue | 30 days"
+
+        private const val LOOKUP_RESOURCE_TYPES = """["projects","sections","labels","collaborators","user"]"""
     }
 }
 

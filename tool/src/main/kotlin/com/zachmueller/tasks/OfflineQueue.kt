@@ -23,7 +23,10 @@ sealed class PendingAction {
     /** Whether the next flush should send this (a rejected add waits for RETRY or REMOVE). */
     abstract val sendable: Boolean
 
-    /** A quick add, kept as typed: Todoist reads the date out of [text] when it syncs. */
+    /**
+     * A quick add of [text] as typed (Todoist reads dates etc. out of it when it syncs), with the
+     * form's picks in [draft] applied on top (see [sendAdd]).
+     */
     @Serializable
     @SerialName("add")
     data class Add(
@@ -32,6 +35,10 @@ sealed class PendingAction {
         override val createdAtMillis: Long,
         /** Why Todoist turned it down for good; null while it's still waiting to send. */
         val failure: String? = null,
+        /** Null for adds queued before the add form existed: a plain quick add. */
+        val draft: TaskDraft? = null,
+        /** Set once Todoist has created the task, while the picks are still being applied. */
+        val progress: AddProgress? = null,
     ) : PendingAction() {
         override val sendable get() = failure == null
     }
@@ -122,9 +129,18 @@ suspend fun flushPendingActions(
     return FlushResult(sent, rejected)
 }
 
-/** The short reason shown on a failed add. */
-fun rejectionMessage(error: Throwable): String =
-    if (error is TodoistHttpException) "Todoist couldn't add this (error ${error.status})." else "Todoist couldn't add this."
+/**
+ * The short reason shown on a failed add. [created]: the task is in Todoist already, and only
+ * applying the picks (project, due, labels…) was refused.
+ */
+fun rejectionMessage(error: Throwable, created: Boolean = false): String {
+    val code = if (error is TodoistHttpException) " (error ${error.status})" else ""
+    return if (created) {
+        "Added to Todoist, but it refused the project, due date, assignee or labels$code. REMOVE keeps the task as Todoist has it."
+    } else {
+        "Todoist couldn't add this$code."
+    }
+}
 
 internal const val NOT_SYNCED_HEADER = "Not synced"
 

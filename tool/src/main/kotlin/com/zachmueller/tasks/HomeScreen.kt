@@ -90,15 +90,6 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
                             else -> goBack()
                         }
                     }
-
-                    TextInputRequest.AddTask -> editText(
-                        title = "Add Task",
-                        text = "",
-                        singleLine = true,
-                        submitLabel = "ADD",
-                    ) { result ->
-                        if (result is LightTextEditResult.Submitted) viewModel.submitTask(result.text)
-                    }
                 }
             }
         }
@@ -117,7 +108,9 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
                         sections = mode.sections,
                         title = upcomingTitle(state.offline, state.toSync, state.refreshing),
                         emptyMessage = if (state.offline) OFFLINE_EMPTY_MESSAGE else EMPTY_MESSAGE,
-                        onAdd = viewModel::openAddTask,
+                        onAdd = {
+                            navigateTo({ AddTaskScreen(it, state.lookups) }) { draft -> viewModel.submitDraft(draft) }
+                        },
                         onOpenSettings = {
                             navigateTo(::SettingsScreen) { result ->
                                 if (result is SettingsResult.TokenChanged) viewModel.onTokenChanged()
@@ -126,7 +119,7 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
                         onOpenRow = { row ->
                             val add = row.pendingAdd
                             if (add != null) {
-                                navigateTo({ PendingAddScreen(it, add) }) { result ->
+                                navigateTo({ PendingAddScreen(it, add, state.lookups) }) { result ->
                                     viewModel.onPendingAddResult(add, result)
                                 }
                             } else {

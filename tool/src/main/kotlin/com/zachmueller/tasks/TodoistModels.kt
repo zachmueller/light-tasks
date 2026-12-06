@@ -2,6 +2,7 @@ package com.zachmueller.tasks
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Data models for the Todoist REST API v1 (`https://api.todoist.com/api/v1`).
@@ -36,17 +37,73 @@ data class TodoistTask(
     val checked: Boolean = false,
 )
 
-/** A project, only needed to show a task's project name. */
+/** A project: its name for the detail screen, and its place in the add form's project list. */
 @Serializable
 data class TodoistProject(
     val id: String = "",
     val name: String = "",
+    @SerialName("parent_id") val parentId: String? = null,
+    @SerialName("child_order") val childOrder: Int = 0,
+    @SerialName("inbox_project") val inboxProject: Boolean = false,
+    @SerialName("is_shared") val isShared: Boolean = false,
+    @SerialName("is_archived") val isArchived: Boolean = false,
+    @SerialName("is_deleted") val isDeleted: Boolean = false,
 )
 
 @Serializable
-data class ProjectPage(
-    val results: List<TodoistProject> = emptyList(),
-    @SerialName("next_cursor") val nextCursor: String? = null,
+data class TodoistSection(
+    val id: String = "",
+    val name: String = "",
+    @SerialName("project_id") val projectId: String = "",
+    @SerialName("section_order") val sectionOrder: Int = 0,
+    @SerialName("is_archived") val isArchived: Boolean = false,
+    @SerialName("is_deleted") val isDeleted: Boolean = false,
+)
+
+/** A personal label. Tasks refer to labels by [name]. */
+@Serializable
+data class TodoistLabel(
+    val id: String = "",
+    val name: String = "",
+    @SerialName("item_order") val itemOrder: Int = 0,
+    @SerialName("is_deleted") val isDeleted: Boolean = false,
+)
+
+/** Someone who shares at least one project with the user. */
+@Serializable
+data class TodoistCollaborator(
+    val id: String = "",
+    @SerialName("full_name") val fullName: String = "",
+    val email: String = "",
+)
+
+/** That [userId] is a member of shared project [projectId] (`active`) or only invited. */
+@Serializable
+data class TodoistCollaboratorState(
+    @SerialName("project_id") val projectId: String = "",
+    @SerialName("user_id") val userId: String = "",
+    val state: String = "",
+    @SerialName("is_deleted") val isDeleted: Boolean = false,
+)
+
+@Serializable
+data class TodoistUser(
+    val id: String = "",
+    @SerialName("full_name") val fullName: String = "",
+)
+
+/**
+ * The parts of a full `POST /sync` response the add form needs. One call fetches all of it,
+ * which `GET /projects`, `/sections`, `/labels` and per-project collaborators can't.
+ */
+@Serializable
+data class SyncResponse(
+    val projects: List<TodoistProject> = emptyList(),
+    val sections: List<TodoistSection> = emptyList(),
+    val labels: List<TodoistLabel> = emptyList(),
+    val collaborators: List<TodoistCollaborator> = emptyList(),
+    @SerialName("collaborator_states") val collaboratorStates: List<TodoistCollaboratorState> = emptyList(),
+    val user: TodoistUser? = null,
 )
 
 /**
@@ -89,4 +146,36 @@ data class ReminderPage(
 @Serializable
 data class QuickAddRequest(
     val text: String,
+)
+
+/** `POST /tasks/{id}/move`: exactly one of the two is set (a section implies its project). */
+@Serializable
+data class MoveTaskRequest(
+    @SerialName("project_id") val projectId: String? = null,
+    @SerialName("section_id") val sectionId: String? = null,
+)
+
+/** `POST /tasks/{id}`: only the fields that are set are sent (the client omits nulls). */
+@Serializable
+data class UpdateTaskRequest(
+    val description: String? = null,
+    /** Replaces the task's whole label list. */
+    val labels: List<String>? = null,
+    /** A number when the user id is numeric, as Todoist documents it (see [assigneeIdJson]). */
+    @SerialName("assignee_id") val assigneeId: JsonPrimitive? = null,
+    @SerialName("due_string") val dueString: String? = null,
+    @SerialName("due_date") val dueDate: String? = null,
+    @SerialName("due_datetime") val dueDatetime: String? = null,
+    @SerialName("due_lang") val dueLang: String? = null,
+) {
+    val isEmpty get() = this == UpdateTaskRequest()
+}
+
+/** Todoist documents `assignee_id` as an integer; user ids arrive as strings of digits. */
+fun assigneeIdJson(userId: String): JsonPrimitive = userId.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(userId)
+
+/** `POST /labels`. */
+@Serializable
+data class CreateLabelRequest(
+    val name: String,
 )

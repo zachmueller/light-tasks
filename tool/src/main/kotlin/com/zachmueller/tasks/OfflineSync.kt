@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import java.time.ZoneId
 
 private const val TAG = "OfflineSync"
 
@@ -32,6 +33,11 @@ class PendingActionStore(private val dataStore: DataStore<Preferences>) {
     /** UNDO: forget a queued completion of [taskId]. */
     suspend fun removeCompletion(taskId: String) =
         edit { list -> list.filterNot { it is PendingAction.Complete && it.task.id == taskId } }
+
+    /** Record how far sending add [id] got. */
+    suspend fun setAddProgress(id: String, progress: AddProgress) = edit { list ->
+        list.map { if (it is PendingAction.Add && it.id == id) it.copy(progress = progress) else it }
+    }
 
     /** Mark an add as turned down by Todoist ([failure]), or clear that for RETRY (null). */
     suspend fun setAddFailure(id: String, failure: String?) = edit { list ->
@@ -65,7 +71,7 @@ object OfflineSync {
     ): FlushResult = lock.withLock {
         flushPendingActions(
             load = store::current,
-            send = { action -> send(api, token, action) },
+            send = { action -> send(store, api, token, action) },
             onSent = {
                 onSent(it)
                 store.remove(it.id)
@@ -74,7 +80,11 @@ object OfflineSync {
                 Log.w(TAG, "Todoist refused queued ${action::class.simpleName}", error)
                 when (action) {
                     // keep the typed text: the user can retry or remove it
-                    is PendingAction.Add -> store.setAddFailure(action.id, rejectionMessage(error))
+                    is PendingAction.Add -> {
+                        // progress was saved during the send, so re-read it
+                        val created = store.current().any { it is PendingAction.Add && it.id == action.id && it.progress != null }
+                        store.setAddFailure(action.id, rejectionMessage(error, created))
+                    }
                     is PendingAction.Complete -> store.remove(action.id)
                 }
             },
@@ -83,12 +93,24 @@ object OfflineSync {
         }
     }
 
-    private suspend fun send(api: TodoistApi, token: String, action: PendingAction): Result<Unit> = when (action) {
-        is PendingAction.Add -> api.quickAdd(token, action.text, requestId = action.id)
-        // a task deleted (or already closed for good) elsewhere is as done as it gets
-        is PendingAction.Complete -> api.completeTask(token, action.task.id, requestId = action.id)
-            .recoverCatching { if (it is TodoistHttpException && it.status == 404) Unit else throw it }
-    }
+    private suspend fun send(store: PendingActionStore, api: TodoistApi, token: String, action: PendingAction): Result<Unit> =
+        when (action) {
+            is PendingAction.Add -> sendAdd(action, ApiAddTaskOps(api, token), ZoneId.systemDefault()) { progress ->
+                store.setAddProgress(action.id, progress)
+            }
+            // a task deleted (or already closed for good) elsewhere is as done as it gets
+            is PendingAction.Complete -> api.completeTask(token, action.task.id, requestId = action.id)
+                .recoverCatching { if (it is TodoistHttpException && it.status == 404) Unit else throw it }
+        }
+}
+
+private class ApiAddTaskOps(private val api: TodoistApi, private val token: String) : AddTaskOps {
+    override suspend fun quickAdd(text: String, requestId: String) = api.quickAdd(token, text, requestId)
+    override suspend fun createLabel(name: String, requestId: String) = api.createLabel(token, name, requestId)
+    override suspend fun move(taskId: String, move: MoveTaskRequest, requestId: String) =
+        api.moveTask(token, taskId, move, requestId)
+    override suspend fun update(taskId: String, update: UpdateTaskRequest, requestId: String) =
+        api.updateTask(token, taskId, update, requestId)
 }
 
 const val FLUSH_JOB_KEY = "flush-queue"
