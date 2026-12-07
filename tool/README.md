@@ -41,12 +41,38 @@ Goal: honour Todoist's rule that a task whose title starts with `* ` can't be co
 - **Already queued**: a completion queued before the task got its `* ` elsewhere still sends,
   and its detail keeps UNDO.
 
+### Completing from the list (built 2026-12-07)
+
+- **The ○ is a button**, like Todoist's checkbox: tapping it completes the task without opening
+  it. The rest of the row still opens the detail screen. ⊘ isn't a button: it opens the task too.
+  Works in Upcoming, REMINDERS and project lists; NOT SYNCED rows have no circle.
+- **Undo window**: the row is struck through with a filled **●** at once, but the completion is
+  held for **2.5 seconds** before it's sent. Tapping ● takes it back, both in the window and
+  later, for as long as the completion is still queued (offline). That is the same as UNDO on
+  its detail, which also shows ●.
+- **Reminders**: a pinned task keeps its pin through the window, so an undone tap costs nothing.
+  The pin goes when the window ends.
+- **Closing Tasks in the window**: the background flush job waits out the window, then sends.
+- **No flicker**: the row stays struck through with ● until Todoist confirms, then leaves. That's
+  true whichever flush sends it: the screen's own, or the background job, which often gets there
+  first. The home screen reacts to a completion leaving the queue (not to its own sends), as
+  the project view does.
+- The detail screen's COMPLETE still sends straight away (it's already two taps).
+
 ### How it's built
 
 - `TodoistText.kt` (pure, unit-tested): `isCompletable()`, `completionMark()` and `taskTitle()`
   (prefix removed, then `readableText()`). Every place a task title shows uses `taskTitle()`.
 - `TaskDetailScreen.kt`: `detailActions()` (pure, unit-tested) decides the bottom bar from
   pending / pinned / completable, and the composable maps each action to its button.
+- `TaskListRow.kt`: the row layout shared by Upcoming and projects, with the mark as its own
+  click target (its padding widens the target). `markTap()` (pure) says what a tap on the mark
+  does, sent as `TaskDetailResult.CompletedFromList` / `UndoComplete` to the home screen's view
+  model, like a detail result.
+- `PendingAction.Complete.holdUntilMillis` (null for COMPLETE and for queues from older builds):
+  `flushPendingActions()` skips actions held at `now`, so no flush (screen, background, periodic)
+  sends early. The view model refreshes when the window ends, and `flush-queue` delays by
+  `holdEndsAt()`.
 
 ## Rescheduling (built 2026-12-07)
 
@@ -387,6 +413,7 @@ later LightOS. When it is, add the request back:
 | `TodoistUpcoming.kt` | Pure, Android-free grouping/sorting and due/priority formatting (unit-tested). |
 | `ProjectsScreen.kt` / `ProjectTasks.kt` / `FolderIcon.kt` | Projects: the project list and a project's tasks; pure grouping (unit-tested); the bottom-bar folder. |
 | `TodoistText.kt` | Pure: markdown links → readable text + ↗, task titles (`* ` hidden) and ○ / ⊘ markers, and comments for the detail screen (unit-tested). |
+| `TaskListRow.kt` | A task row in Upcoming or a project: the ○ / ● / ⊘ mark as its own button, then the text. |
 | `TaskDetailScreen.kt` | Task detail (fetches its comments): RESCHEDULE and COMPLETE (queued; none for a `* ` task), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
 | `Reschedule.kt` / `CalendarIcon.kt` | Pure: the moved due date and the Sync `item_update` (unit-tested); the calendar icon. |
 | `PendingAddScreen.kt` | A queued add from NOT SYNCED: REMOVE, plus RETRY if Todoist refused it. |
@@ -492,6 +519,9 @@ only the encrypted form is saved, plaintext tokens from older builds are moved, 
 encryption keeps the old one, and an undecryptable token re-prompts without being deleted.
 And uncompletable tasks: which titles count as `* `, the hidden prefix (with links), the ○ / ⊘
 markers, and the detail bar with and without COMPLETE (pinned, unpinned, completion queued).
+And completing from the list: ○ / ● / ⊘ and what tapping each does, the undo-window hold (held
+completions skipped by a flush, then sent), the background job's wait, and the hold surviving a
+restart while older queues still load.
 
 ## History
 

@@ -15,6 +15,7 @@ import com.thelightphone.sdk.vibrationAmplitudesOf
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -121,6 +122,8 @@ class TasksViewModel(
     private var tasks: List<TodoistTask>? = null
     private var pins: List<Pin> = emptyList()
     private var pending: List<PendingAction> = emptyList()
+    // completions taken back with UNDO: leaving the queue doesn't mean they were sent
+    private val undone = mutableSetOf<String>()
 
     // fired alerts are handled only while this screen shows (see handleFiredAlerts)
     private var screenVisible = false
@@ -144,9 +147,19 @@ class TasksViewModel(
             }
         }
         viewModelScope.launch {
-            queue.actions.collect {
-                pending = it
-                _uiState.update { state -> state.copy(toSync = it.count { action -> action.sendable }) }
+            queue.actions.collect { latest ->
+                // whoever sent them (this screen's flush or the background job, which may get
+                // there first): a sent completion leaves the list now, not after the next fetch,
+                // so the row never shows un-struck in between; a sent reschedule keeps its date
+                val left = completingIds(pending) - completingIds(latest)
+                val sent = left - undone
+                undone -= left
+                val latestIds = latest.map { it.id }.toSet()
+                val rescheduled = pending.filterIsInstance<PendingAction.Reschedule>().filter { it.id !in latestIds }
+                if (sent.isNotEmpty()) tasks = tasks?.filterNot { it.id in sent }
+                if (rescheduled.isNotEmpty()) tasks = tasks?.let { withPendingReschedules(it, rescheduled, zone()) }
+                pending = latest
+                _uiState.update { state -> state.copy(toSync = latest.count { action -> action.sendable }) }
                 render()
             }
         }
@@ -263,6 +276,7 @@ class TasksViewModel(
                     store.removePin(task.id)
                     syncQueue()
                 }
+                TaskDetailResult.CompletedFromList -> completeWithUndoWindow(task)
                 is TaskDetailResult.Rescheduled -> {
                     val due = result.date?.let { rescheduledDue(task.due, it, zone()) }
                     queue.add(PendingAction.Reschedule(id = newId(), task = task, due = due, createdAtMillis = clock()))
@@ -270,10 +284,37 @@ class TasksViewModel(
                     store.removePin(task.id)
                     syncQueue()
                 }
-                TaskDetailResult.UndoComplete -> queue.removeCompletion(task.id)
+                TaskDetailResult.UndoComplete -> {
+                    undone += task.id
+                    queue.removeCompletion(task.id)
+                }
                 TaskDetailResult.Dismissed -> store.removePin(task.id)
                 is TaskDetailResult.Snoozed -> snooze(task, result.untilMillis)
             }
+        }
+    }
+
+    /**
+     * A row's circle: queued straight away (struck through, ●) but held for the undo window, in
+     * which tapping ● again takes it back. Its pin stays until then, so an undone tap costs nothing.
+     */
+    private suspend fun completeWithUndoWindow(task: TodoistTask) {
+        if (pending.any { it is PendingAction.Complete && it.task.id == task.id }) return
+        val now = clock()
+        queue.add(
+            PendingAction.Complete(
+                id = newId(),
+                task = task,
+                createdAtMillis = now,
+                holdUntilMillis = now + COMPLETE_UNDO_WINDOW.inWholeMilliseconds,
+            ),
+        )
+        // the background job waits out the window, in case Tasks closes before it ends
+        runCatching(scheduleBackgroundFlush).onFailure { Log.w(TAG, "could not schedule background flush", it) }
+        viewModelScope.launch {
+            delay(COMPLETE_UNDO_WINDOW)
+            if (queue.current().any { it is PendingAction.Complete && it.task.id == task.id }) store.removePin(task.id)
+            refresh(showLoading = false, again = true)
         }
     }
 
@@ -372,13 +413,8 @@ class TasksViewModel(
         if (showLoading) setMode(TasksMode.Loading)
         _uiState.update { it.copy(refreshing = true) }
 
-        val flushed = OfflineSync.flush(queue, api, currentToken) { sent ->
-            // a completed task leaves the list now, not after the fetch (which may fail); this
-            // runs before it leaves the queue, so the row never shows un-struck in between
-            if (sent is PendingAction.Complete) tasks = tasks?.filterNot { it.id == sent.task.id }
-            // likewise a reschedule keeps its new date rather than flicking back until the fetch
-            if (sent is PendingAction.Reschedule) tasks = tasks?.let { withPendingReschedules(it, listOf(sent), zone()) }
-        }
+        // what's sent leaves the list through the queue's collector (see init)
+        val flushed = OfflineSync.flush(queue, api, currentToken)
         if (flushed.stoppedBy == SendFailure.TokenRejected) {
             _uiState.update { it.copy(refreshing = false) }
             return handleError(InvalidTokenException())
@@ -432,6 +468,9 @@ class TasksViewModel(
         // stuck on Loading means nothing is on screen yet: fall back to whatever is cached
         if (_uiState.value.mode is TasksMode.Loading) showTasks(cachedTasks())
     }
+
+    private fun completingIds(actions: List<PendingAction>): Set<String> =
+        actions.filterIsInstance<PendingAction.Complete>().map { it.task.id }.toSet()
 
     private fun showTasks(list: List<TodoistTask>) {
         tasks = list

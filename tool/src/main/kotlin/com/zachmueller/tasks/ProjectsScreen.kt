@@ -49,8 +49,8 @@ import java.time.ZoneId
 
 /*
  * Browsing: the folder in the home screen's bottom bar opens the project list, and a project
- * opens all of its tasks, dated or not. Look-only apart from the task detail's own buttons:
- * there's no adding from here. What the detail screen does goes to [OnDetailResult] (the home
+ * opens all of its tasks, dated or not. Look-only apart from the task detail's own buttons and
+ * the rows' circles: there's no adding from here. What the detail screen does goes to [OnDetailResult] (the home
  * screen's view model), so completing, undoing and snoozing work just as they do from Upcoming.
  */
 
@@ -307,7 +307,11 @@ class ProjectTasksScreen(
                         sections.forEachIndexed { index, section ->
                             section.header?.let { SectionHeading(it, first = index == 0) }
                             section.rows.forEach { row ->
-                                ProjectTaskRow(row, onClick = { openTask(row, state.pinnedTaskIds) })
+                                ProjectTaskRow(
+                                    row,
+                                    onClick = { openTask(row, state.pinnedTaskIds) },
+                                    onMarkTap = { tap -> handle(row.task, tap.asResult()) },
+                                )
                             }
                         }
                     }
@@ -320,10 +324,13 @@ class ProjectTasksScreen(
         val task = row.task
         navigateTo({
             TaskDetailScreen(it, task, project.name, task.id in pinnedTaskIds, row.completionPending)
-        }) { result ->
-            viewModel.onDetailResult(task, result)
-            onDetailResult(task, result)
-        }
+        }) { result -> handle(task, result) }
+    }
+
+    // this list notes UNDOs (a completion leaving the queue unsent); the home screen does the rest
+    private fun handle(task: TodoistTask, result: TaskDetailResult) {
+        viewModel.onDetailResult(task, result)
+        onDetailResult(task, result)
     }
 }
 
@@ -369,24 +376,20 @@ private fun SectionHeading(name: String, first: Boolean) {
 }
 
 @Composable
-private fun ProjectTaskRow(row: ProjectRow, onClick: () -> Unit) {
+private fun ProjectTaskRow(row: ProjectRow, onClick: () -> Unit, onMarkTap: (MarkTap) -> Unit) {
     val label = buildString {
-        append(completionMark(row.task.content)).append(' ')
         row.dueLabel?.let { append(it).append("  ") }
         append(taskTitle(row.task.content))
     }
-    LightText(
+    val tap = markTap(row.task.content, row.completionPending)
+    TaskListRow(
+        mark = completionMark(row.task.content, row.completionPending),
         text = label,
-        variant = LightTextVariant.Copy,
-        // completed here, not yet synced
-        strikethrough = row.completionPending,
-        lighten = row.completionPending,
-        modifier = Modifier
-            // Todoist nests up to five levels deep; past three the indent would eat the row
-            .padding(start = (row.depth.coerceAtMost(MAX_INDENT) * 1f).gridUnitsAsDp())
-            .fillMaxWidth()
-            .lightClickable(onClick = onClick)
-            .padding(vertical = 0.4f.gridUnitsAsDp()),
+        completionPending = row.completionPending,
+        onClick = onClick,
+        onMarkTap = tap?.let { { onMarkTap(it) } },
+        // Todoist nests up to five levels deep; past three the indent would eat the row
+        modifier = Modifier.padding(start = (row.depth.coerceAtMost(MAX_INDENT) * 1f).gridUnitsAsDp()),
     )
 }
 

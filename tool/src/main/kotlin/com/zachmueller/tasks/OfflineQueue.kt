@@ -4,6 +4,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlin.time.Duration.Companion.seconds
 
 /*
  * Pure, Android-free offline queue logic (unit-tested in OfflineQueueTest). Persistence, the
@@ -22,6 +23,9 @@ sealed class PendingAction {
 
     /** Whether the next flush should send this (a rejected add waits for RETRY or REMOVE). */
     abstract val sendable: Boolean
+
+    /** Not to be sent yet at [now], though [sendable]: a completion still in its undo window. */
+    open fun heldAt(now: Long): Boolean = false
 
     /**
      * A quick add of [text] as typed (Todoist reads dates etc. out of it when it syncs), with the
@@ -58,17 +62,33 @@ sealed class PendingAction {
         override val sendable get() = true
     }
 
-    /** A completion; [task] is the snapshot it was completed from. */
+    /**
+     * A completion; [task] is the snapshot it was completed from. One from a row's circle is held
+     * until [holdUntilMillis] (its undo window, [COMPLETE_UNDO_WINDOW]); one from the detail
+     * screen's COMPLETE goes straight away (null).
+     */
     @Serializable
     @SerialName("complete")
     data class Complete(
         override val id: String,
         val task: TodoistTask,
         override val createdAtMillis: Long,
+        val holdUntilMillis: Long? = null,
     ) : PendingAction() {
         override val sendable get() = true
+
+        override fun heldAt(now: Long) = holdUntilMillis?.let { now < it } == true
     }
 }
+
+/** How long a completion from a row's circle waits before it's sent: tapping the circle again takes it back. */
+val COMPLETE_UNDO_WINDOW = 2.5.seconds
+
+/** When the last undo window among [actions] ends, if one is still open at [now]; else null. */
+fun holdEndsAt(actions: List<PendingAction>, now: Long): Long? =
+    actions.filter { it.sendable && it.heldAt(now) }
+        .mapNotNull { (it as? PendingAction.Complete)?.holdUntilMillis }
+        .maxOrNull()
 
 /** How a failed send is handled. */
 enum class SendFailure {
@@ -101,7 +121,8 @@ data class FlushResult(
 
 /**
  * Sends the queue oldest first, one action at a time. [load] is re-read before each send, so an
- * action removed meanwhile (REMOVE, UNDO) isn't sent. [onSent] / [onRejected] must take the
+ * action removed meanwhile (REMOVE, UNDO) isn't sent. Actions held at [now] (a completion in its
+ * undo window) are skipped: a later flush sends them. [onSent] / [onRejected] must take the
  * action out of the sendable queue; each action is tried at most once per flush regardless.
  *
  * Stops at the first transient failure (later actions would very likely fail the same way, and
@@ -116,12 +137,13 @@ suspend fun flushPendingActions(
     send: suspend (PendingAction) -> Result<Unit>,
     onSent: suspend (PendingAction) -> Unit,
     onRejected: suspend (PendingAction, Throwable) -> Unit,
+    now: () -> Long = System::currentTimeMillis,
 ): FlushResult {
     val tried = mutableSetOf<String>()
     val sent = mutableListOf<PendingAction>()
     val rejected = mutableListOf<PendingAction>()
     while (true) {
-        val next = load().firstOrNull { it.sendable && it.id !in tried } ?: break
+        val next = load().firstOrNull { it.sendable && !it.heldAt(now()) && it.id !in tried } ?: break
         tried += next.id
         val stop = withContext(NonCancellable) {
             val error = send(next).exceptionOrNull()

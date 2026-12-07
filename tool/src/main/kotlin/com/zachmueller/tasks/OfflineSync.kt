@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.thelightphone.sdk.LightJob
 import com.thelightphone.sdk.LightJobHandler
 import com.thelightphone.sdk.LightJobResult
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -120,7 +121,7 @@ const val FLUSH_JOB_KEY = "flush-queue"
 
 /**
  * Sends the queue in the background, so it gets through even if Tasks is closed while
- * offline. Enqueued (once, replacing any earlier one) whenever something is queued; WorkManager
+ * offline (or during a completion's undo window). Enqueued (once, replacing any earlier one) whenever something is queued; WorkManager
  * retries it with backoff until the queue is through.
  */
 @LightJob(FLUSH_JOB_KEY)
@@ -132,6 +133,11 @@ val flushQueueJob: LightJobHandler = { ctx, _ ->
         token.isNullOrBlank() -> LightJobResult.Success(emptyMap(), null, "no token")
         store.current().none { it.sendable } -> LightJobResult.Success(emptyMap(), null, "nothing queued")
         else -> {
+            // a completion still in its undo window: wait it out (a few seconds), so it goes
+            // even if Tasks is closed before the screen sends it
+            holdEndsAt(store.current(), System.currentTimeMillis())?.let { end ->
+                delay((end - System.currentTimeMillis()).coerceIn(0, COMPLETE_UNDO_WINDOW.inWholeMilliseconds))
+            }
             val api = TodoistApi()
             try {
                 when (OfflineSync.flush(store, api, token).stoppedBy) {

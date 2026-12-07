@@ -45,11 +45,31 @@ internal const val COMPLETABLE_MARK = "○"
 /** In front of an uncompletable task's title: a "disabled" checkbox. */
 internal const val UNCOMPLETABLE_MARK = "⊘"
 
+/** A completable task completed here and not yet synced: a ticked checkbox. */
+internal const val COMPLETION_PENDING_MARK = "●"
+
 /** False for a task titled `* …`, which Todoist doesn't let you complete. */
 fun isCompletable(content: String): Boolean = !content.startsWith(UNCOMPLETABLE_PREFIX)
 
-/** [COMPLETABLE_MARK] or [UNCOMPLETABLE_MARK] for a task titled [content]. */
-fun completionMark(content: String): String = if (isCompletable(content)) COMPLETABLE_MARK else UNCOMPLETABLE_MARK
+/**
+ * The mark in front of a task titled [content]: ● while its completion waits to sync
+ * ([completionPending]), else ○, or ⊘ if it can't be completed.
+ */
+fun completionMark(content: String, completionPending: Boolean = false): String = when {
+    completionPending -> COMPLETION_PENDING_MARK
+    isCompletable(content) -> COMPLETABLE_MARK
+    else -> UNCOMPLETABLE_MARK
+}
+
+/** What tapping a row's mark does; the rest of the row opens the task. */
+enum class MarkTap { Complete, Undo }
+
+/** ○ completes, ● takes the queued completion back; ⊘ is no button (null: it opens the task). */
+fun markTap(content: String, completionPending: Boolean): MarkTap? = when {
+    completionPending -> MarkTap.Undo
+    isCompletable(content) -> MarkTap.Complete
+    else -> null
+}
 
 /** A task's title as shown: Todoist's `* ` prefix hidden, links made readable. */
 fun taskTitle(content: String): String = readableText(content.removePrefix(UNCOMPLETABLE_PREFIX))

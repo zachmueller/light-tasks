@@ -44,10 +44,16 @@ import java.time.YearMonth
 import java.time.ZoneId
 import com.thelightphone.sdk.ui.lightClickable
 
-/** What happened on the detail screen; nothing is returned on a plain back. */
+/**
+ * What happened to a task on its detail screen (nothing is returned on a plain back), or from its
+ * row's circle ([CompletedFromList], and [UndoComplete] from a filled circle).
+ */
 sealed class TaskDetailResult {
     /** Queue the completion; the home screen sends it (now, or once back online). */
     data object Completed : TaskDetailResult()
+
+    /** A row's circle was tapped: queue the completion, held for [COMPLETE_UNDO_WINDOW] first. */
+    data object CompletedFromList : TaskDetailResult()
 
     /** Take back a completion that hasn't synced yet. */
     data object UndoComplete : TaskDetailResult()
@@ -259,7 +265,7 @@ class TaskDetailScreen(
                             .padding(horizontal = 1f.gridUnitsAsDp()),
                     ) {
                         LightText(
-                            text = "${completionMark(task.content)} ${taskTitle(task.content)}",
+                            text = "${completionMark(task.content, completionPending)} ${taskTitle(task.content)}",
                             variant = LightTextVariant.Heading,
                             modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                         )

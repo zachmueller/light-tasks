@@ -119,6 +119,7 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
                                 if (result is SettingsResult.TokenChanged) viewModel.onTokenChanged()
                             }
                         },
+                        onMarkTap = { row, tap -> viewModel.onDetailResult(row.task, tap.asResult()) },
                         onOpenRow = { row ->
                             val add = row.pendingAdd
                             if (add != null) {
@@ -161,6 +162,7 @@ private fun UpcomingContent(
     onOpenProjects: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenRow: (UpcomingRow) -> Unit,
+    onMarkTap: (UpcomingRow, MarkTap) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LightTopBar(
@@ -200,7 +202,9 @@ private fun UpcomingContent(
                             bottom = 0.25f.gridUnitsAsDp(),
                         ),
                     )
-                    section.rows.forEach { row -> TaskRow(row, onClick = { onOpenRow(row) }) }
+                    section.rows.forEach { row ->
+                        TaskRow(row, onClick = { onOpenRow(row) }, onMarkTap = { tap -> onMarkTap(row, tap) })
+                    }
                 }
             }
         }
@@ -228,23 +232,20 @@ private fun UpcomingContent(
 }
 
 @Composable
-private fun TaskRow(row: UpcomingRow, onClick: () -> Unit) {
+private fun TaskRow(row: UpcomingRow, onClick: () -> Unit, onMarkTap: (MarkTap) -> Unit) {
     val label = buildString {
-        // NOT SYNCED rows stay as typed: they aren't tasks yet
-        if (row.pendingAdd == null) append(completionMark(row.task.content)).append(' ')
         row.timeLabel?.let { append(it).append("  ") }
         append(row.content)
     }
-    LightText(
+    // NOT SYNCED rows stay as typed, with no mark: they aren't tasks yet
+    val isTask = row.pendingAdd == null
+    val tap = if (isTask) markTap(row.task.content, row.completionPending) else null
+    TaskListRow(
+        mark = if (isTask) completionMark(row.task.content, row.completionPending) else null,
         text = label,
-        variant = LightTextVariant.Copy,
-        // completed here, not yet synced
-        strikethrough = row.completionPending,
-        lighten = row.completionPending,
-        modifier = Modifier
-            .fillMaxWidth()
-            .lightClickable(onClick = onClick)
-            .padding(vertical = 0.4f.gridUnitsAsDp()),
+        completionPending = row.completionPending,
+        onClick = onClick,
+        onMarkTap = tap?.let { { onMarkTap(it) } },
     )
 }
 
