@@ -8,7 +8,8 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    30 days, grouped by day ("Today", "Tomorrow", "Fri, Jul 10", …). Within a day, all-day
    tasks come before timed ones, timed ones sort by time. A timed row reads `5:00pm: Title`
    (compact lowercase time, then a colon); the detail screen and add form keep "5:00 PM".
-   Tasks without a due date aren't shown.
+   Tasks without a due date aren't shown, and neither are tasks assigned to someone else
+   (see Tasks assigned to others).
 2. **Add a task** from the **+** in the bottom bar: type the title, then pick project/section,
    due date (time, repeat), priority, assignee, labels and description on a form. Todoist still reads
    the title with quick add ("Buy milk tomorrow 5pm"); picks win. Works offline (see below).
@@ -20,6 +21,25 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    of a project's tasks, dated or not, grouped by section (see below).
 
 Undated tasks don't show on Upcoming; they're in their project (Projects).
+
+## Tasks assigned to others (built 2026-12-07)
+
+Goal: like Todoist's own Upcoming, show only the tasks that are the user's (the account whose
+API token the tool was set up with).
+
+- **Upcoming hides a task explicitly assigned to someone else**: the Overdue and day sections
+  and the pinned REMINDERS section alike. Unassigned tasks (shared projects included) still show.
+- **Everywhere else is unchanged**: project lists, Details, Edit task and reminder alerts still
+  show and fire for every task.
+- **Pins are hidden, not dropped**: a pinned task reassigned to someone else leaves REMINDERS,
+  and comes back if it's reassigned to the user (until snoozed, dismissed or completed).
+- **Reassigning in Edit task** takes the task off Upcoming as soon as it's saved (offline too).
+- **Always on**, with no setting and no "N hidden" note, as in Todoist.
+- **Who "the user" is** comes from the `user` in the cached `/sync` lookups. Until those have
+  been fetched once, nothing is hidden.
+- **How it's built**: `isAssignedToOthers` / `pinsShownInUpcoming` in `TodoistUpcoming.kt`
+  (unit-tested in AssignedToOthersTest), applied in `TasksViewModel.render()` after queued
+  edits, so the fetch, the cache and the background sync are all unchanged.
 
 ## Editing tasks (built 2026-12-07)
 
@@ -604,6 +624,8 @@ fixed times in the phone's zone), only changed fields sent, due dates (kept time
 kept repeat, preset repeat, ending a repeat, no date), the edited task shown at once and in order
 with reschedules, a moved task leaving its project, the Sync commands (order, stable uuids, nulls),
 refused labels ignored, and the form's back / Discard / SAVE rules. Plus priority on the add form.
+And tasks assigned to others: hidden from Upcoming (pins too, by their latest copy), unassigned
+and own tasks kept, nothing hidden while the user's id is unknown, and a queued reassignment.
 
 ## History
 

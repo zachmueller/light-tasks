@@ -94,6 +94,25 @@ fun buildUpcomingSections(
     return sections
 }
 
+/**
+ * True when [task] is explicitly assigned to someone other than [myUserId] (the user whose token
+ * this is). Upcoming hides such tasks, as Todoist's own Upcoming does; everywhere else shows them.
+ * Unassigned tasks always count as the user's, and so does everything while [myUserId] isn't
+ * known yet (no `/sync` lookups fetched so far).
+ */
+fun isAssignedToOthers(task: TodoistTask, myUserId: String?): Boolean {
+    val assignee = task.assigneeId?.takeIf { it.isNotBlank() } ?: return false
+    return !myUserId.isNullOrBlank() && assignee != myUserId
+}
+
+/**
+ * The pins the REMINDERS section shows: those whose task (its latest copy in [latestTasksById],
+ * else the pin's snapshot) isn't [assigned to someone else][isAssignedToOthers]. A hidden pin is
+ * kept, so it comes back if the task is reassigned to the user.
+ */
+fun pinsShownInUpcoming(pins: List<Pin>, latestTasksById: Map<String, TodoistTask>, myUserId: String?): List<Pin> =
+    pins.filterNot { isAssignedToOthers(latestTasksById[it.taskId] ?: it.task, myUserId) }
+
 private fun Entry.toRow(): UpcomingRow =
     UpcomingRow(
         content = content,

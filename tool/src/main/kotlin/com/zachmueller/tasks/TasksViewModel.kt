@@ -499,9 +499,13 @@ class TasksViewModel(
         val today = today()
         // queued reschedules and edits show straight away
         val shown = withPendingChanges(list, pending, zone, addMissingUntil = today.plusDays(UPCOMING_DAYS))
-        val reminderSection = buildReminderSection(pins, shown.associateBy { it.id }, today, zone)
+        // tasks assigned to someone else are left out of Upcoming only, REMINDERS included
+        val me = _uiState.value.lookups.user?.id
+        val latest = shown.associateBy { it.id }
+        val reminderSection = buildReminderSection(pinsShownInUpcoming(pins, latest, me), latest, today, zone)
+        val mine = shown.filterNot { isAssignedToOthers(it, me) }
         val sections = markPendingCompletions(
-            listOfNotNull(reminderSection, buildNotSyncedSection(pending)) + buildUpcomingSections(shown, today, zone),
+            listOfNotNull(reminderSection, buildNotSyncedSection(pending)) + buildUpcomingSections(mine, today, zone),
             pending,
         )
         _uiState.update {
