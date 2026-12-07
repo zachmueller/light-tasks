@@ -303,7 +303,7 @@ class TasksViewModel(
             notifications.schedule(
                 id = alert.alertId,
                 triggerAtMillis = untilMillis,
-                title = readableText(task.content),
+                title = taskTitle(task.content),
                 text = "Snoozed reminder",
             )
         }.onFailure { Log.e(TAG, "could not schedule snooze", it) }

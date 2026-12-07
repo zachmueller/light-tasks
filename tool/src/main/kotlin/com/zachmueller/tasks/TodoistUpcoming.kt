@@ -62,7 +62,7 @@ fun buildUpcomingSections(
         Entry(
             date = parsed.first,
             time = parsed.second,
-            content = readableText(task.content),
+            content = taskTitle(task.content),
             isRecurring = task.due.isRecurring,
             task = task,
         )

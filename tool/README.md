@@ -13,12 +13,40 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    the title with quick add ("Buy milk tomorrow 5pm"); picks win. Works offline (see below).
 3. **Task detail**: tap a task to see its due date (and repeat pattern), priority, project,
    labels, description and comments, with **Reschedule** (calendar) and **Complete** (LightOS's triangle confirm icon)
-   in the bottom bar. Works offline (comments as of the task's last visit).
+   in the bottom bar (no Complete for a `* ` task, see below). Works offline (comments as of the task's last visit).
 4. **Projects** from the folder on the right of the bottom bar: every active project, then all
    of a project's tasks, dated or not, grouped by section (see below).
 
 Out of scope for v1: editing tasks (beyond rescheduling). Undated tasks don't show on Upcoming; they're in their
 project (Projects).
+
+## Uncompletable tasks (built 2026-12-07)
+
+Goal: honour Todoist's rule that a task whose title starts with `* ` can't be completed.
+
+### Behavior
+
+- **Rule**: the title starts with exactly `* ` (asterisk, space). `*bold*`, a leading space or a
+  lone `*` don't count. The only way back is to remove the prefix in Todoist; Tasks can't edit
+  titles.
+- **Titles hide the prefix** wherever a task's title shows: Upcoming (REMINDERS too), project
+  lists, the detail screen and reminder alerts. `* Errands` reads "Errands".
+- **Markers** at the far left of every task row (Upcoming, REMINDERS, project lists) and in front
+  of the detail screen's title: **○** for a task that can be completed, **⊘** for one that can't.
+  `⊘ 2:00 PM  Weekly review`. NOT SYNCED rows stay as typed, with no marker and the `* ` shown,
+  since they aren't tasks yet.
+- **No Complete**: the detail screen drops the confirm triangle. Unpinned shows **Reschedule**
+  alone (centred). Pinned shows **Snooze / Reschedule / Dismiss**, so the pin still clears. No
+  note explains why, as in Todoist.
+- **Already queued**: a completion queued before the task got its `* ` elsewhere still sends,
+  and its detail keeps UNDO.
+
+### How it's built
+
+- `TodoistText.kt` (pure, unit-tested): `isCompletable()`, `completionMark()` and `taskTitle()`
+  (prefix removed, then `readableText()`). Every place a task title shows uses `taskTitle()`.
+- `TaskDetailScreen.kt`: `detailActions()` (pure, unit-tested) decides the bottom bar from
+  pending / pinned / completable, and the composable maps each action to its button.
 
 ## Rescheduling (built 2026-12-07)
 
@@ -358,8 +386,8 @@ later LightOS. When it is, add the request back:
 | `TodoistModels.kt` | The few task fields the tool uses; unknown fields are ignored. |
 | `TodoistUpcoming.kt` | Pure, Android-free grouping/sorting and due/priority formatting (unit-tested). |
 | `ProjectsScreen.kt` / `ProjectTasks.kt` / `FolderIcon.kt` | Projects: the project list and a project's tasks; pure grouping (unit-tested); the bottom-bar folder. |
-| `TodoistText.kt` | Pure: markdown links → readable text + ↗, and comments for the detail screen (unit-tested). |
-| `TaskDetailScreen.kt` | Task detail (fetches its comments): RESCHEDULE and COMPLETE (queued), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
+| `TodoistText.kt` | Pure: markdown links → readable text + ↗, task titles (`* ` hidden) and ○ / ⊘ markers, and comments for the detail screen (unit-tested). |
+| `TaskDetailScreen.kt` | Task detail (fetches its comments): RESCHEDULE and COMPLETE (queued; none for a `* ` task), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
 | `Reschedule.kt` / `CalendarIcon.kt` | Pure: the moved due date and the Sync `item_update` (unit-tested); the calendar icon. |
 | `PendingAddScreen.kt` | A queued add from NOT SYNCED: REMOVE, plus RETRY if Todoist refused it. |
 | `OfflineQueue.kt` / `OfflineSync.kt` | The offline queue: pure logic, then DataStore, the flush lock and the background `flush-queue` job. |
@@ -462,6 +490,8 @@ names, posted dates and which tasks' comments the cache keeps. And rescheduling:
 DATE, per-command errors, and queued reschedules shown at their new date. And token storage:
 only the encrypted form is saved, plaintext tokens from older builds are moved, failed
 encryption keeps the old one, and an undecryptable token re-prompts without being deleted.
+And uncompletable tasks: which titles count as `* `, the hidden prefix (with links), the ○ / ⊘
+markers, and the detail bar with and without COMPLETE (pinned, unpinned, completion queued).
 
 ## History
 

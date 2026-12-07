@@ -208,7 +208,8 @@ class TaskDetailViewModel(
 }
 
 /**
- * One task's details, with RESCHEDULE and COMPLETE (as calendar and check icons). A task pinned by
+ * One task's details, with RESCHEDULE and COMPLETE (as calendar and check icons); a task titled
+ * `* …` can't be completed, so it has no COMPLETE. A task pinned by
  * a fired reminder ([pinned]) also gets SNOOZE and DISMISS. A task completed here but not yet
  * synced ([completionPending]) gets only UNDO. Returns a [TaskDetailResult] to the home screen.
  */
@@ -258,7 +259,7 @@ class TaskDetailScreen(
                             .padding(horizontal = 1f.gridUnitsAsDp()),
                     ) {
                         LightText(
-                            text = readableText(task.content),
+                            text = "${completionMark(task.content)} ${taskTitle(task.content)}",
                             variant = LightTextVariant.Heading,
                             modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                         )
@@ -276,41 +277,33 @@ class TaskDetailScreen(
                         Comments(state.comments)
                     }
 
-                    val reschedule = LightBarButton.Icon(
-                        painter = rememberCalendarIconPainter(),
-                        onClick = { viewModel.openReschedule(currentDueDay(task.due, ZoneId.systemDefault())) },
-                        contentDescription = "Reschedule",
-                    )
-                    val complete = LightBarButton.LightIcon(
-                        icon = LightIcons.ACCEPT,
-                        onClick = viewModel::complete,
-                        contentDescription = "Complete",
-                    )
                     LightBottomBar(
-                        items = if (completionPending) {
-                            listOf(
-                                null,
-                                LightBarButton.Text(text = "UNDO", onClick = viewModel::undoComplete),
-                                null,
-                            )
-                        } else if (pinned) {
-                            // icons throughout: the words don't fit the bar on the LP3
-                            listOf(
-                                LightBarButton.LightIcon(
+                        items = detailActions(completionPending, pinned, isCompletable(task.content)).map { action ->
+                            // icons throughout: the words don't fit the pinned bar on the LP3
+                            when (action) {
+                                null -> null
+                                DetailAction.Snooze -> LightBarButton.LightIcon(
                                     icon = LightIcons.ALARM,
                                     onClick = viewModel::snooze,
                                     contentDescription = "Snooze",
-                                ),
-                                reschedule,
-                                LightBarButton.LightIcon(
+                                )
+                                DetailAction.Reschedule -> LightBarButton.Icon(
+                                    painter = rememberCalendarIconPainter(),
+                                    onClick = { viewModel.openReschedule(currentDueDay(task.due, ZoneId.systemDefault())) },
+                                    contentDescription = "Reschedule",
+                                )
+                                DetailAction.Dismiss -> LightBarButton.LightIcon(
                                     icon = LightIcons.CLOSE,
                                     onClick = viewModel::dismissReminder,
                                     contentDescription = "Dismiss reminder",
-                                ),
-                                complete,
-                            )
-                        } else {
-                            listOf(reschedule, complete)
+                                )
+                                DetailAction.Complete -> LightBarButton.LightIcon(
+                                    icon = LightIcons.ACCEPT,
+                                    onClick = viewModel::complete,
+                                    contentDescription = "Complete",
+                                )
+                                DetailAction.Undo -> LightBarButton.Text(text = "UNDO", onClick = viewModel::undoComplete)
+                            }
                         },
                     )
                 }
@@ -342,6 +335,24 @@ class TaskDetailScreen(
 }
 
 internal const val COMPLETION_PENDING_STATUS = "Completed, not synced yet"
+
+/** A button on the detail screen's bottom bar. */
+internal enum class DetailAction { Snooze, Reschedule, Dismiss, Complete, Undo }
+
+/**
+ * The detail screen's bottom bar, left to right; null is an empty slot (to centre a lone button).
+ * A completion waiting to sync gets only UNDO. A `* ` task ([completable] false) never gets
+ * COMPLETE, Todoist's rule; a pinned one keeps SNOOZE and DISMISS to clear its pin.
+ */
+internal fun detailActions(completionPending: Boolean, pinned: Boolean, completable: Boolean): List<DetailAction?> {
+    val complete = DetailAction.Complete.takeIf { completable }
+    return when {
+        completionPending -> listOf(null, DetailAction.Undo, null)
+        pinned -> listOfNotNull(DetailAction.Snooze, DetailAction.Reschedule, DetailAction.Dismiss, complete)
+        complete != null -> listOf(DetailAction.Reschedule, complete)
+        else -> listOf(null, DetailAction.Reschedule, null)
+    }
+}
 
 /** The label/value lines under the title, skipping anything the task doesn't have. */
 internal fun detailLines(task: TodoistTask, projectName: String?, today: LocalDate): List<Pair<String, String>> =

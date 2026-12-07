@@ -33,6 +33,27 @@ fun readableText(text: String): String {
     }
 }
 
+/**
+ * Todoist's own rule: a task whose title starts with this can't be completed. Its apps hide the
+ * prefix and the checkbox; here the prefix is hidden too and the task has no COMPLETE.
+ */
+internal const val UNCOMPLETABLE_PREFIX = "* "
+
+/** In front of a completable task's title, where Todoist's checkbox would be. */
+internal const val COMPLETABLE_MARK = "○"
+
+/** In front of an uncompletable task's title: a "disabled" checkbox. */
+internal const val UNCOMPLETABLE_MARK = "⊘"
+
+/** False for a task titled `* …`, which Todoist doesn't let you complete. */
+fun isCompletable(content: String): Boolean = !content.startsWith(UNCOMPLETABLE_PREFIX)
+
+/** [COMPLETABLE_MARK] or [UNCOMPLETABLE_MARK] for a task titled [content]. */
+fun completionMark(content: String): String = if (isCompletable(content)) COMPLETABLE_MARK else UNCOMPLETABLE_MARK
+
+/** A task's title as shown: Todoist's `* ` prefix hidden, links made readable. */
+fun taskTitle(content: String): String = readableText(content.removePrefix(UNCOMPLETABLE_PREFIX))
+
 /** One comment as the detail screen shows it; nothing in it can be opened from the phone. */
 data class CommentView(
     /** When it was posted, e.g. "Yesterday, 4:05 PM"; null if Todoist's timestamp didn't parse. */

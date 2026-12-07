@@ -371,8 +371,9 @@ private fun SectionHeading(name: String, first: Boolean) {
 @Composable
 private fun ProjectTaskRow(row: ProjectRow, onClick: () -> Unit) {
     val label = buildString {
+        append(completionMark(row.task.content)).append(' ')
         row.dueLabel?.let { append(it).append("  ") }
-        append(readableText(row.task.content))
+        append(taskTitle(row.task.content))
     }
     LightText(
         text = label,
