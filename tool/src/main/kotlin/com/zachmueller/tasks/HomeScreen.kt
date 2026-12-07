@@ -111,6 +111,9 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
                         onAdd = {
                             navigateTo({ AddTaskScreen(it, state.lookups) }) { draft -> viewModel.submitDraft(draft) }
                         },
+                        onOpenProjects = {
+                            navigateTo({ ProjectsScreen(it, state.lookups, viewModel::onDetailResult) })
+                        },
                         onOpenSettings = {
                             navigateTo(::SettingsScreen) { result ->
                                 if (result is SettingsResult.TokenChanged) viewModel.onTokenChanged()
@@ -155,6 +158,7 @@ private fun UpcomingContent(
     title: String,
     emptyMessage: String,
     onAdd: () -> Unit,
+    onOpenProjects: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenRow: (UpcomingRow) -> Unit,
 ) {
@@ -213,7 +217,11 @@ private fun UpcomingContent(
                     onClick = onAdd,
                     contentDescription = "Add task",
                 ),
-                null,
+                LightBarButton.Icon(
+                    painter = rememberFolderIconPainter(),
+                    onClick = onOpenProjects,
+                    contentDescription = "Projects",
+                ),
             ),
         )
     }

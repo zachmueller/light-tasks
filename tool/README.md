@@ -13,9 +13,49 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    the title with quick add ("Buy milk tomorrow 5pm"); picks win. Works offline (see below).
 3. **Task detail**: tap a task to see its due date (and repeat pattern), priority, project,
    labels and description, with a **COMPLETE** button that closes it in Todoist. Works offline.
+4. **Projects** from the folder on the right of the bottom bar: every active project, then all
+   of a project's tasks, dated or not, grouped by section (see below).
 
-Out of scope for v1: editing tasks, tasks without a due date (they can be added, but don't
-show in the list).
+Out of scope for v1: editing tasks. Undated tasks don't show on Upcoming; they're in their
+project (Projects).
+
+## Browsing projects (built 2026-12-07)
+
+Goal: see every task, including undated ones that never show on Upcoming. Look-only: there's
+no adding from here.
+
+### Behavior
+
+- The **folder** (bottom bar, right; next to settings and +) opens **Projects**: Inbox first,
+  then projects in Todoist's order with sub-projects indented, from the cached `/sync` lookups
+  (so the list works offline; empty until a first sync).
+- Tapping a project lists **all its active tasks**: tasks in no section first (no heading), then
+  each section in order under a **larger heading with a rule** under it. Empty sections are
+  left out. Within each, Todoist's manual order, with sub-tasks indented under their parent.
+- Dated tasks get a short date in front: "Yesterday", "Today", "Tomorrow", "Fri 12/11", or
+  "1/4/27" outside this year. Undated tasks show just the title.
+- Tapping a task opens the usual **detail screen**, with **COMPLETE** (and SNOOZE/DISMISS if
+  it's pinned). A completed task is struck through until it syncs (**UNDO** on its detail), then
+  leaves the list; a recurring one comes back with its next date.
+- The title is the project name, "Name…" while fetching, "Name (offline)" when the fetch failed.
+  Offline, a project shows whatever it last fetched; one never opened says it can't load offline.
+
+### How it's built
+
+- `GET /tasks?project_id=…&limit=200` (paginated) each time the project screen opens or is
+  returned to, and after a completion from the queue has been sent. Each project's last fetch is
+  cached in DataStore (`project_tasks_json`, project id → tasks).
+- `TodoistTask` now also reads `section_id`, `parent_id` and `child_order`.
+- **Grouping** (`ProjectTasks.kt`, pure, unit-tested): a task whose section isn't in the lookups
+  (archived, or no sync yet) goes with the unsectioned ones; a sub-task whose parent isn't in the
+  same group shows at the top level. Indents stop at three levels.
+- **UI** (`ProjectsScreen.kt`): `ProjectsScreen` and `ProjectTasksScreen` (+ `ProjectTasksViewModel`).
+  The detail screen's result goes to the home screen's `TasksViewModel.onDetailResult`, so the
+  queue, pins and the Upcoming list behave exactly as when a task is opened from Upcoming. The
+  project view watches the queue for strike-throughs and for sent completions.
+- **Folder icon** (`FolderIcon.kt`): `LightIcons` has no folder, so it's a Compose vector outline
+  drawn on the + icon's canvas and line weight, in the theme's content colour
+  (`LightBarButton.Icon` doesn't tint).
 
 ## Adding tasks (built 2026-12-07)
 
@@ -234,6 +274,7 @@ later LightOS. When it is, add the request back:
 | `TodoistApi.kt` | Ktor + OkHttp client for Todoist's `api/v1` (bundled by `:sdk:client`). |
 | `TodoistModels.kt` | The few task fields the tool uses; unknown fields are ignored. |
 | `TodoistUpcoming.kt` | Pure, Android-free grouping/sorting and due/priority formatting (unit-tested). |
+| `ProjectsScreen.kt` / `ProjectTasks.kt` / `FolderIcon.kt` | Projects: the project list and a project's tasks; pure grouping (unit-tested); the bottom-bar folder. |
 | `TaskDetailScreen.kt` | Task detail: COMPLETE (queued), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
 | `PendingAddScreen.kt` | A queued add from NOT SYNCED: REMOVE, plus RETRY if Todoist refused it. |
 | `OfflineQueue.kt` / `OfflineSync.kt` | The offline queue: pure logic, then DataStore, the flush lock and the background `flush-queue` job. |
@@ -258,6 +299,8 @@ Behavior worth knowing:
 - **Add**: `POST /tasks/quick` with `{ "text": "..." }` (natural-language parsing; returns the
   task). Then, for form picks: `POST /tasks/{id}/move` (`project_id` or `section_id`; the update
   endpoint can't change them), `POST /tasks/{id}` (update), `POST /labels`.
+- **Project tasks**: `GET /tasks?project_id=…` (plain `/tasks` does filter by project; `limit`
+  up to 200, default 50), paginated like the others.
 - **Lookups**: `POST /sync` with `sync_token=*` and `resource_types` (see Adding tasks).
 - **Complete**: `POST /tasks/{id}/close` (recurring tasks move to their next date).
 - Both send `X-Request-Id: <queued action id>` (see Working offline).
@@ -290,7 +333,9 @@ per-day buckets, all-day before timed, timezone conversion, undated tasks exclud
 reminder logic, and the offline queue: send order, stopping on network errors, what's kept or
 dropped when Todoist refuses an action, the NOT SYNCED section and the title. And the add form:
 lookups ordering, the form's picker rules, due fields and repeat phrases, the calendar grid,
-12-hour times, and the multi-step send (order, resuming, refused steps).
+12-hour times, and the multi-step send (order, resuming, refused steps). And the project view:
+section order, unsectioned first, empty sections dropped, manual order, sub-task nesting, short
+due labels and the title.
 
 ## History
 

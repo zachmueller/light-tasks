@@ -29,6 +29,10 @@ data class TodoistTask(
     val content: String = "",
     val description: String = "",
     @SerialName("project_id") val projectId: String? = null,
+    /** Where the task sits in its project, for the project view: section, parent task, manual order. */
+    @SerialName("section_id") val sectionId: String? = null,
+    @SerialName("parent_id") val parentId: String? = null,
+    @SerialName("child_order") val childOrder: Int = 0,
     val labels: List<String> = emptyList(),
     /** Todoist's API scale: 1 = normal … 4 = urgent (shown as "P1" in the apps). */
     val priority: Int = 1,

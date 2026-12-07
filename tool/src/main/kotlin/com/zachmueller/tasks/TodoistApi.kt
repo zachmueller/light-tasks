@@ -67,6 +67,28 @@ class TodoistApi {
     }
 
     /**
+     * Every active task in one project, dated or not, for the project view. Plain `/tasks`
+     * filters by `project_id`; follows `next_cursor` like [getUpcomingTasks].
+     */
+    suspend fun getProjectTasks(token: String, projectId: String): Result<List<TodoistTask>> = runCatching {
+        val tasks = mutableListOf<TodoistTask>()
+        var cursor: String? = null
+        do {
+            val response = client.get("$BASE_URL/tasks") {
+                bearerAuth(token)
+                parameter("project_id", projectId)
+                parameter("limit", PAGE_LIMIT)
+                cursor?.let { parameter("cursor", it) }
+            }
+            throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+            val page: TaskPage = response.body()
+            tasks += page.results
+            cursor = page.nextCursor
+        } while (cursor != null)
+        tasks
+    }
+
+    /**
      * Add a task using Todoist's quick-add parser, which extracts the due date
      * from natural language in the text (e.g. "Buy milk tomorrow 5pm"). This
      * mirrors the "+ Add task" box in the Todoist apps. Returns the created task.
@@ -198,6 +220,9 @@ class TodoistApi {
 
         // "overdue | 30 days" == overdue tasks OR anything due within 30 days.
         private const val UPCOMING_QUERY = "overdue | 30 days"
+
+        // the most `/tasks` returns per page (default 50)
+        private const val PAGE_LIMIT = 200
 
         private const val LOOKUP_RESOURCE_TYPES = """["projects","sections","labels","collaborators","user"]"""
     }

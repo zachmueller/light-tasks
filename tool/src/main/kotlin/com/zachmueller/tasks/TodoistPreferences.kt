@@ -19,4 +19,7 @@ internal object TodoistPreferences {
 
     /** JSON-encoded [Lookups] (projects, sections, labels, collaborators) from the last successful sync. */
     val LOOKUPS_JSON = stringPreferencesKey("lookups_json")
+
+    /** JSON-encoded project id → its tasks, from the last fetch of each project opened (for offline). */
+    val PROJECT_TASKS_JSON = stringPreferencesKey("project_tasks_json")
 }
