@@ -138,6 +138,8 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
                                         row.completionPending,
                                         state.lookups,
                                         viewModel::onTaskEdited,
+                                        // the heading's circle, as a row's
+                                        viewModel::onDetailResult,
                                     )
                                 }) { outcome ->
                                     // the task as the detail screen left it (edits included)

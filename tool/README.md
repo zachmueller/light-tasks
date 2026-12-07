@@ -120,7 +120,15 @@ Goal: honour Todoist's rule that a task whose title starts with `* ` can't be co
   true whichever flush sends it: the screen's own, or the background job, which often gets there
   first. The home screen reacts to a completion leaving the queue (not to its own sends), as
   the project view does.
-- The detail screen's COMPLETE still sends straight away (it's already two taps).
+- **On the detail screen too** (added 2026-12-07): the ○ before the title is the same button.
+  Tapping it fills it to ●, strikes the title through and lightens it, and shows only UNDO, with
+  the same 2.5 s window; the completion is queued at once (so it still goes if Tasks is closed).
+  Tapping ● or UNDO in the window takes it back and stays on the task. When the window ends, the
+  screen goes back to the list, as a row leaves it. On a task opened already ● (completed from
+  its row, not synced yet), ● does what UNDO does: takes it back and goes back to the list. ⊘
+  isn't a button here.
+- The detail screen's ✓ COMPLETE still sends straight away, with no window (the user's call: the
+  quick way when you're sure).
 
 ### How it's built
 
@@ -132,6 +140,11 @@ Goal: honour Todoist's rule that a task whose title starts with `* ` can't be co
   click target (its padding widens the target). `markTap()` (pure) says what a tap on the mark
   does, sent as `TaskDetailResult.CompletedFromList` / `UndoComplete` to the home screen's view
   model, like a detail result.
+- The detail heading's ○: `detailMarkTap()` (pure, unit-tested) adds where the tap happened
+  (in this screen's window, or a completion queued before it opened). `TaskDetailViewModel.tapMark()`
+  runs the window and closes the screen when it ends; the screen hands its result to `onMarkTap`
+  (the home screen's view model, through the project list's own handler there) at once, without
+  closing, so the hold, pin and background flush are exactly a row's.
 - `PendingAction.Complete.holdUntilMillis` (null for COMPLETE and for queues from older builds):
   `flushPendingActions()` skips actions held at `now`, so no flush (screen, background, periodic)
   sends early. The view model refreshes when the window ends, and `flush-queue` delays by
@@ -478,7 +491,7 @@ later LightOS. When it is, add the request back:
 | `ProjectsScreen.kt` / `ProjectTasks.kt` / `FolderIcon.kt` | Projects: the project list and a project's tasks; pure grouping (unit-tested); the bottom-bar folder. |
 | `TodoistText.kt` | Pure: markdown links → readable text + ↗, task titles (`* ` hidden) and ○ / ⊘ markers, and comments for the detail screen (unit-tested). |
 | `TaskListRow.kt` | A task row in Upcoming or a project: the ○ / ● / ⊘ mark as its own button, then the text. |
-| `TaskDetailScreen.kt` | Task detail (fetches its comments): the pencil (Edit task), RESCHEDULE and COMPLETE (queued; none for a `* ` task), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
+| `TaskDetailScreen.kt` | Task detail (fetches its comments): the ○ heading button (as on a row), the pencil (Edit task), RESCHEDULE and COMPLETE (queued; none for a `* ` task), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
 | `Reschedule.kt` / `CalendarIcon.kt` | Pure: the moved due date and the Sync `item_update` (unit-tested); the calendar icon. |
 | `PendingAddScreen.kt` | A queued add from NOT SYNCED: REMOVE, plus RETRY if Todoist refused it. |
 | `OfflineQueue.kt` / `OfflineSync.kt` | The offline queue: pure logic, then DataStore, the flush lock and the background `flush-queue` job. |
@@ -584,7 +597,7 @@ only the encrypted form is saved, plaintext tokens from older builds are moved, 
 encryption keeps the old one, and an undecryptable token re-prompts without being deleted.
 And uncompletable tasks: which titles count as `* `, the hidden prefix (with links), the ○ / ⊘
 markers, and the detail bar with and without COMPLETE (pinned, unpinned, completion queued).
-And completing from the list: ○ / ● / ⊘ and what tapping each does, the undo-window hold (held
+And completing from the list: ○ / ● / ⊘ and what tapping each does (on a row and on the detail heading), the undo-window hold (held
 completions skipped by a flush, then sent), the background job's wait, and the hold surviving a
 restart while older queues still load. And editing: the form's starting values (kept repeats,
 fixed times in the phone's zone), only changed fields sent, due dates (kept time, floating vs fixed,

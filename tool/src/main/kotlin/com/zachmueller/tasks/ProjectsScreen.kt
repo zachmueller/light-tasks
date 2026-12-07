@@ -326,7 +326,7 @@ class ProjectTasksScreen(
     private fun openTask(row: ProjectRow, pinnedTaskIds: Set<String>) {
         val task = row.task
         navigateTo({
-            TaskDetailScreen(it, task, project.name, task.id in pinnedTaskIds, row.completionPending, lookups, onTaskEdited)
+            TaskDetailScreen(it, task, project.name, task.id in pinnedTaskIds, row.completionPending, lookups, onTaskEdited, ::handle)
         }) { outcome -> handle(outcome.task, outcome.result) }
     }
 

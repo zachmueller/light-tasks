@@ -8,7 +8,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Completing from a row's circle: the marks, what a tap does, and the undo-window hold. */
+/** Completing from a circle (a row's or the detail heading's): the marks, what a tap does, and the undo-window hold. */
 class CompleteFromListTest {
     private val task = TodoistTask(id = "t1", content = "Buy milk")
 
@@ -32,6 +32,18 @@ class CompleteFromListTest {
         assertEquals(MarkTap.Undo, markTap("* Errands", completionPending = true))
         assertEquals(TaskDetailResult.CompletedFromList, MarkTap.Complete.asResult())
         assertEquals(TaskDetailResult.UndoComplete, MarkTap.Undo.asResult())
+    }
+
+    @Test
+    fun theDetailHeadingsCircleCompletesInPlaceAndUndoesInPlaceInsideItsWindow() {
+        assertEquals(DetailMarkTap.CompleteHere, detailMarkTap("Buy milk", completionPending = false, undoWindowOpen = false))
+        // ○ tapped on this screen: ● (or UNDO) takes it back and stays
+        assertEquals(DetailMarkTap.UndoHere, detailMarkTap("Buy milk", completionPending = true, undoWindowOpen = true))
+        // queued before the screen opened: ● is UNDO, which goes back to the list as before
+        assertEquals(DetailMarkTap.UndoAndClose, detailMarkTap("Buy milk", completionPending = true, undoWindowOpen = false))
+        assertEquals(DetailMarkTap.UndoAndClose, detailMarkTap("* Errands", completionPending = true, undoWindowOpen = false))
+        // ⊘ is no button here either
+        assertNull(detailMarkTap("* Errands", completionPending = false, undoWindowOpen = false))
     }
 
     @Test

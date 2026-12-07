@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,8 @@ import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,13 +49,14 @@ import com.thelightphone.sdk.ui.lightClickable
 
 /**
  * What happened to a task on its detail screen (nothing is returned on a plain back), or from its
- * row's circle ([CompletedFromList], and [UndoComplete] from a filled circle).
+ * circle ([CompletedFromList], and [UndoComplete] from a filled circle), on a row or the detail
+ * screen's heading (told to the owner straight away, see [TaskDetailScreen]).
  */
 sealed class TaskDetailResult {
     /** Queue the completion; the home screen sends it (now, or once back online). */
     data object Completed : TaskDetailResult()
 
-    /** A row's circle was tapped: queue the completion, held for [COMPLETE_UNDO_WINDOW] first. */
+    /** A circle was tapped: queue the completion, held for [COMPLETE_UNDO_WINDOW] first. */
     data object CompletedFromList : TaskDetailResult()
 
     /** Take back a completion that hasn't synced yet. */
@@ -98,6 +102,12 @@ data class TaskDetailUiState(
     val task: TodoistTask,
     /** Pinned by a fired reminder (SNOOZE / DISMISS); an edit to the due date unpins, as Reschedule does. */
     val pinned: Boolean = false,
+    /** Completed and not synced yet (●): opened that way, or the heading's ○ was tapped here. */
+    val completionPending: Boolean = false,
+    /** The heading's ○ was tapped and its undo window is still open: ● or UNDO takes it back here. */
+    val undoWindowOpen: Boolean = false,
+    /** Set when the screen should close with no result (the undo window ended). */
+    val closing: Boolean = false,
     val comments: CommentsState = CommentsState.Loading,
     /** Showing the snooze choices (snooze setting: ask each time). */
     val choosingSnooze: Boolean = false,
@@ -112,6 +122,7 @@ class TaskDetailViewModel(
     private val dataStore: DataStore<Preferences>,
     task: TodoistTask,
     pinned: Boolean,
+    completionPending: Boolean = false,
     private val api: TodoistApi = TodoistApi(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
@@ -120,7 +131,7 @@ class TaskDetailViewModel(
     private val store = ReminderStore(dataStore)
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val _uiState = MutableStateFlow(TaskDetailUiState(task = task, pinned = pinned))
+    private val _uiState = MutableStateFlow(TaskDetailUiState(task = task, pinned = pinned, completionPending = completionPending))
     val uiState: StateFlow<TaskDetailUiState> = _uiState.asStateFlow()
 
     /** The Edit task form's starting point: the task as shown now. */
@@ -190,7 +201,38 @@ class TaskDetailViewModel(
     // queued rather than sent here, so it works offline; the home screen syncs it
     fun complete() = _uiState.update { it.copy(result = TaskDetailResult.Completed) }
 
-    fun undoComplete() = _uiState.update { it.copy(result = TaskDetailResult.UndoComplete) }
+    private var undoWindow: Job? = null
+
+    /**
+     * The heading's ○ / ●, or UNDO: returns what to tell the owner straight away (the screen stays
+     * open), or null. ○ completes here with the undo window, as on a row, and the screen closes
+     * when the window ends (as the row leaves the list). Inside the window, ● and UNDO take it back
+     * here; a completion queued before the screen opened goes back to the list with UNDO, as before.
+     */
+    fun tapMark(): TaskDetailResult? {
+        val state = _uiState.value
+        return when (detailMarkTap(state.task.content, state.completionPending, state.undoWindowOpen)) {
+            DetailMarkTap.CompleteHere -> {
+                _uiState.update { it.copy(completionPending = true, undoWindowOpen = true) }
+                undoWindow = viewModelScope.launch {
+                    delay(COMPLETE_UNDO_WINDOW)
+                    _uiState.update { it.copy(undoWindowOpen = false, closing = true) }
+                }
+                TaskDetailResult.CompletedFromList
+            }
+            DetailMarkTap.UndoHere -> {
+                undoWindow?.cancel()
+                undoWindow = null
+                _uiState.update { it.copy(completionPending = false, undoWindowOpen = false) }
+                TaskDetailResult.UndoComplete
+            }
+            DetailMarkTap.UndoAndClose -> {
+                _uiState.update { it.copy(result = TaskDetailResult.UndoComplete) }
+                null
+            }
+            null -> null
+        }
+    }
 
     fun dismissReminder() = _uiState.update { it.copy(result = TaskDetailResult.Dismissed) }
 
@@ -248,7 +290,9 @@ class TaskDetailViewModel(
  * `* …` can't be completed, so it has no COMPLETE. A task pinned by
  * a fired reminder ([pinned]) also gets SNOOZE and DISMISS. A task completed here but not yet
  * synced ([completionPending]) gets only UNDO. The pencil (top right) opens the Edit task form;
- * a saved edit goes to [onEdited] and shows here at once. Returns a [TaskDetailOutcome].
+ * a saved edit goes to [onEdited] and shows here at once. The heading's ○ completes the task as a
+ * row's does (see [TaskDetailViewModel.tapMark]), told to [onMarkTap] while the screen stays open.
+ * Returns a [TaskDetailOutcome].
  */
 class TaskDetailScreen(
     sealedActivity: SealedLightActivity,
@@ -259,12 +303,20 @@ class TaskDetailScreen(
     private val completionPending: Boolean = false,
     private val lookups: Lookups = Lookups(),
     private val onEdited: OnTaskEdited = { _, _ -> },
+    /** The heading's circle: [TaskDetailResult.CompletedFromList] or [TaskDetailResult.UndoComplete], at once. */
+    private val onMarkTap: OnDetailResult = { _, _ -> },
 ) : LightScreen<TaskDetailOutcome, TaskDetailViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<TaskDetailViewModel>
         get() = TaskDetailViewModel::class.java
 
-    override fun createViewModel(): TaskDetailViewModel = TaskDetailViewModel(lightContext.dataStore, task, pinned)
+    override fun createViewModel(): TaskDetailViewModel = TaskDetailViewModel(lightContext.dataStore, task, pinned, completionPending)
+
+    // the task as shown (edits included), so the owner queues the task as it is now
+    private fun tapMark() {
+        val task = viewModel.uiState.value.task
+        viewModel.tapMark()?.let { onMarkTap(task, it) }
+    }
 
     private fun openEdit() {
         navigateTo({ EditTaskScreen(it, lookups, viewModel.editDraft()) }) { final ->
@@ -280,6 +332,10 @@ class TaskDetailScreen(
 
         LaunchedEffect(state.result) {
             state.result?.let { goBack(TaskDetailOutcome(state.task, it)) }
+        }
+        // the owner already has the completion (see tapMark): nothing to return
+        LaunchedEffect(state.closing) {
+            if (state.closing) goBack()
         }
 
         LightTheme(colors = themeColors) {
@@ -297,7 +353,7 @@ class TaskDetailScreen(
                         ),
                         center = LightTopBarCenter.Text("Task"),
                         // a completion waiting to sync can only be undone
-                        rightButton = if (completionPending) null else LightBarButton.LightIcon(
+                        rightButton = if (state.completionPending) null else LightBarButton.LightIcon(
                             icon = LightIcons.PENCIL,
                             onClick = ::openEdit,
                             contentDescription = "Edit task",
@@ -311,12 +367,8 @@ class TaskDetailScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 1f.gridUnitsAsDp()),
                     ) {
-                        LightText(
-                            text = "${completionMark(task.content, completionPending)} ${taskTitle(task.content)}",
-                            variant = LightTextVariant.Heading,
-                            modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
-                        )
-                        if (completionPending) DetailLine("Status", COMPLETION_PENDING_STATUS)
+                        DetailHeading(task, state.completionPending, onMarkTap = ::tapMark)
+                        if (state.completionPending) DetailLine("Status", COMPLETION_PENDING_STATUS)
                         detailLines(
                             task,
                             lookups.project(task.projectId)?.name ?: projectName,
@@ -337,7 +389,7 @@ class TaskDetailScreen(
                     }
 
                     LightBottomBar(
-                        items = detailActions(completionPending, state.pinned, isCompletable(task.content)).map { action ->
+                        items = detailActions(state.completionPending, state.pinned, isCompletable(task.content)).map { action ->
                             // icons throughout: the words don't fit the pinned bar on the LP3
                             when (action) {
                                 null -> null
@@ -361,7 +413,8 @@ class TaskDetailScreen(
                                     onClick = viewModel::complete,
                                     contentDescription = "Complete",
                                 )
-                                DetailAction.Undo -> LightBarButton.Text(text = "UNDO", onClick = viewModel::undoComplete)
+                                // the same as tapping ●
+                                DetailAction.Undo -> LightBarButton.Text(text = "UNDO", onClick = ::tapMark)
                             }
                         },
                     )
@@ -394,6 +447,54 @@ class TaskDetailScreen(
 }
 
 internal const val COMPLETION_PENDING_STATUS = "Completed, not synced yet"
+
+/**
+ * The title, after its mark (○ / ● / ⊘). The mark is a button like a row's ([onMarkTap]), except
+ * ⊘; ● strikes the title through and lightens it, as on the row.
+ */
+@Composable
+private fun DetailHeading(task: TodoistTask, completionPending: Boolean, onMarkTap: () -> Unit) {
+    val isButton = markTap(task.content, completionPending) != null
+    Row(modifier = Modifier.padding(bottom = 0.6f.gridUnitsAsDp())) {
+        LightText(
+            text = completionMark(task.content, completionPending),
+            variant = LightTextVariant.Heading,
+            modifier = Modifier
+                .then(if (isButton) Modifier.lightClickable(onClick = onMarkTap) else Modifier)
+                // the padding is inside the click area: a bigger target than the glyph
+                .padding(end = 0.5f.gridUnitsAsDp(), bottom = 0.4f.gridUnitsAsDp()),
+        )
+        LightText(
+            text = taskTitle(task.content),
+            variant = LightTextVariant.Heading,
+            strikethrough = completionPending,
+            lighten = completionPending,
+            modifier = Modifier
+                .weight(1f)
+                .padding(bottom = 0.4f.gridUnitsAsDp()),
+        )
+    }
+}
+
+/** What tapping the detail heading's mark (or UNDO) does. */
+internal enum class DetailMarkTap {
+    /** ○: complete with the undo window, staying on the screen until it ends. */
+    CompleteHere,
+
+    /** ● (or UNDO) inside that window: take it back and stay. */
+    UndoHere,
+
+    /** ● (or UNDO) on a completion queued before the screen opened: take it back and go back, as UNDO did. */
+    UndoAndClose,
+}
+
+/** [markTap] on the detail screen, where [undoWindowOpen] means ○ was tapped here; null for ⊘ (no button). */
+internal fun detailMarkTap(content: String, completionPending: Boolean, undoWindowOpen: Boolean): DetailMarkTap? =
+    when (markTap(content, completionPending)) {
+        MarkTap.Complete -> DetailMarkTap.CompleteHere
+        MarkTap.Undo -> if (undoWindowOpen) DetailMarkTap.UndoHere else DetailMarkTap.UndoAndClose
+        null -> null
+    }
 
 /** A button on the detail screen's bottom bar. */
 internal enum class DetailAction { Snooze, Reschedule, Dismiss, Complete, Undo }
