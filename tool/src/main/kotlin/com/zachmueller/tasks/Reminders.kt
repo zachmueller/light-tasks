@@ -165,12 +165,12 @@ fun buildReminderSection(
     return UpcomingSection(header = REMINDERS_HEADER, rows = rows)
 }
 
-/** "5:00 PM" for today; "Tomorrow, 5:00 PM", "Fri, Jul 10" etc. otherwise; null for all-day today. */
+/** "5:00pm" for today; "Tomorrow, 5:00pm", "Fri, Jul 10" etc. otherwise; null for all-day today. */
 internal fun pinnedDueLabel(due: TodoistDue, today: LocalDate, zone: ZoneId): String? {
     val (date, time) = parseDueDate(due.date, zone) ?: return null
-    if (date == today) return time?.let { formatTime(it) }
+    if (date == today) return time?.let(::formatRowTime)
     val day = formatDayHeader(date, today)
-    return time?.let { "$day, ${formatTime(it)}" } ?: day
+    return time?.let { "$day, ${formatRowTime(it)}" } ?: day
 }
 
 /** How long SNOOZE lasts: asked each time, or a fixed length (a setting). */

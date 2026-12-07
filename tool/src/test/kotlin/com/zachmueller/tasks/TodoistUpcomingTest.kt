@@ -1,6 +1,7 @@
 package com.zachmueller.tasks
 
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -70,8 +71,8 @@ class TodoistUpcomingTest {
 
         assertEquals(listOf("All day", "Morning", "Evening"), rows.map { it.content })
         assertNull(rows[0].timeLabel)
-        assertEquals("9:00 AM", rows[1].timeLabel)
-        assertEquals("6:00 PM", rows[2].timeLabel)
+        assertEquals("9:00am", rows[1].timeLabel)
+        assertEquals("6:00pm", rows[2].timeLabel)
     }
 
     @Test
@@ -84,14 +85,31 @@ class TodoistUpcomingTest {
 
         val row = sections.single().rows.single()
         assertEquals("Today", sections.single().header)
-        assertEquals("7:30 PM", row.timeLabel)
+        assertEquals("7:30pm", row.timeLabel)
     }
 
     @Test
     fun floatingLocalTimeUsedAsIs() {
         val tasks = listOf(task("1", "Floating", "2026-07-08T08:05:00", recurring = true))
         val row = buildUpcomingSections(tasks, today, utc).single().rows.single()
-        assertEquals("8:05 AM", row.timeLabel)
+        assertEquals("8:05am", row.timeLabel)
         assertTrue(row.isRecurring)
+    }
+
+    @Test
+    fun rowTextPutsAColonAfterATimeOnly() {
+        val t = TodoistTask(id = "1", content = "Call mom")
+        fun row(label: String?) = UpcomingRow(content = "Call mom", timeLabel = label, isRecurring = false, task = t)
+        assertEquals("5:00pm: Call mom", upcomingRowText(row("5:00pm")))
+        assertEquals("Tomorrow, 9:30am: Call mom", upcomingRowText(row("Tomorrow, 9:30am")))
+        assertEquals("Fri, Jul 10  Call mom", upcomingRowText(row("Fri, Jul 10")))
+        assertEquals("Failed  Call mom", upcomingRowText(row("Failed")))
+        assertEquals("Call mom", upcomingRowText(row(null)))
+    }
+
+    @Test
+    fun rowTimeIsCompactAndLowercase() {
+        assertEquals("12:00am", formatRowTime(LocalTime.MIDNIGHT))
+        assertEquals("12:15pm", formatRowTime(LocalTime.of(12, 15)))
     }
 }

@@ -42,6 +42,7 @@ data class UpcomingSection(
 )
 
 private val TIME_FORMAT = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+private val ROW_TIME_FORMAT = DateTimeFormatter.ofPattern("h:mma", Locale.US)
 private val DAY_HEADER_FORMAT = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
 
 private data class Entry(
@@ -96,7 +97,7 @@ fun buildUpcomingSections(
 private fun Entry.toRow(): UpcomingRow =
     UpcomingRow(
         content = content,
-        timeLabel = time?.format(TIME_FORMAT),
+        timeLabel = time?.let(::formatRowTime),
         isRecurring = isRecurring,
         task = task,
     )
@@ -117,6 +118,19 @@ fun priorityLabel(apiPriority: Int): String? =
     if (apiPriority in 2..4) "P${5 - apiPriority}" else null
 
 internal fun formatTime(time: LocalTime): String = time.format(TIME_FORMAT)
+
+/** The compact time on Upcoming rows (REMINDERS too): "5:00pm". Elsewhere it's "5:00 PM". */
+internal fun formatRowTime(time: LocalTime): String = time.format(ROW_TIME_FORMAT).lowercase(Locale.US)
+
+/**
+ * An Upcoming row's text: "5:00pm: Title" (or "Tomorrow, 5:00pm: Title") when the label ends in
+ * a time, "Fri, Jul 10  Title" / "Failed  Title" for a label without one, the title alone otherwise.
+ */
+fun upcomingRowText(row: UpcomingRow): String {
+    val label = row.timeLabel ?: return row.content
+    val endsWithTime = label.endsWith("am") || label.endsWith("pm")
+    return label + (if (endsWithTime) ": " else "  ") + row.content
+}
 
 internal fun formatDayHeader(date: LocalDate, today: LocalDate): String = when (date) {
     today -> "Today"

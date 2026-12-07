@@ -6,8 +6,9 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
 
 1. **Upcoming view** (home screen): overdue tasks first, then everything due in the next
    30 days, grouped by day ("Today", "Tomorrow", "Fri, Jul 10", …). Within a day, all-day
-   tasks come before timed ones, timed ones sort by time. Tasks without a due date aren't
-   shown.
+   tasks come before timed ones, timed ones sort by time. A timed row reads `5:00pm: Title`
+   (compact lowercase time, then a colon); the detail screen and add form keep "5:00 PM".
+   Tasks without a due date aren't shown.
 2. **Add a task** from the **+** in the bottom bar: type the title, then pick project/section,
    due date (time, repeat), assignee, labels and description on a form. Todoist still reads
    the title with quick add ("Buy milk tomorrow 5pm"); picks win. Works offline (see below).
@@ -33,7 +34,7 @@ Goal: honour Todoist's rule that a task whose title starts with `* ` can't be co
   lists, the detail screen and reminder alerts. `* Errands` reads "Errands".
 - **Markers** at the far left of every task row (Upcoming, REMINDERS, project lists) and in front
   of the detail screen's title: **○** for a task that can be completed, **⊘** for one that can't.
-  `⊘ 2:00 PM  Weekly review`. NOT SYNCED rows stay as typed, with no marker and the `* ` shown,
+  `⊘ 2:00pm: Weekly review`. NOT SYNCED rows stay as typed, with no marker and the `* ` shown,
   since they aren't tasks yet.
 - **No Complete**: the detail screen drops the confirm triangle. Unpinned shows **Reschedule**
   alone (centred). Pinned shows **Snooze / Reschedule / Dismiss**, so the pin still clears. No

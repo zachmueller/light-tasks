@@ -233,10 +233,7 @@ private fun UpcomingContent(
 
 @Composable
 private fun TaskRow(row: UpcomingRow, onClick: () -> Unit, onMarkTap: (MarkTap) -> Unit) {
-    val label = buildString {
-        row.timeLabel?.let { append(it).append("  ") }
-        append(row.content)
-    }
+    val label = upcomingRowText(row)
     // NOT SYNCED rows stay as typed, with no mark: they aren't tasks yet
     val isTask = row.pendingAdd == null
     val tap = if (isTask) markTap(row.task.content, row.completionPending) else null

@@ -171,7 +171,7 @@ class RemindersTest {
         val section = buildReminderSection(pins, latest, today, utc)!!
         assertEquals(REMINDERS_HEADER, section.header)
         assertEquals(listOf("New name", "Task b", "Task c"), section.rows.map { it.content })
-        assertEquals(listOf("6:00 PM", "Tomorrow, 9:30 AM", null), section.rows.map { it.timeLabel })
+        assertEquals(listOf("6:00pm", "Tomorrow, 9:30am", null), section.rows.map { it.timeLabel })
         assertNull(buildReminderSection(emptyList(), latest, today, utc))
     }
 
@@ -179,7 +179,7 @@ class RemindersTest {
     fun pinnedDueLabels() {
         assertNull(pinnedDueLabel(TodoistDue(date = "2026-07-08"), today, utc))
         assertEquals("Fri, Jul 10", pinnedDueLabel(TodoistDue(date = "2026-07-10"), today, utc))
-        assertEquals("Mon, Jul 6, 8:00 AM", pinnedDueLabel(TodoistDue(date = "2026-07-06T08:00:00"), today, utc))
+        assertEquals("Mon, Jul 6, 8:00am", pinnedDueLabel(TodoistDue(date = "2026-07-06T08:00:00"), today, utc))
     }
 
     @Test
