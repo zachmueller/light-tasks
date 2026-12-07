@@ -194,6 +194,25 @@ class TodoistApi {
         reminders
     }
 
+    /** A task's comments, oldest first, with their attachments; follows `next_cursor` like the others. */
+    suspend fun getComments(token: String, taskId: String): Result<List<TodoistComment>> = runCatching {
+        val comments = mutableListOf<TodoistComment>()
+        var cursor: String? = null
+        do {
+            val response = client.get("$BASE_URL/comments") {
+                bearerAuth(token)
+                parameter("task_id", taskId)
+                parameter("limit", PAGE_LIMIT)
+                cursor?.let { parameter("cursor", it) }
+            }
+            throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+            val page: CommentPage = response.body()
+            comments += page.results
+            cursor = page.nextCursor
+        } while (cursor != null)
+        comments
+    }
+
     /** One task by id, or null if it no longer exists (deleted). Completed tasks come back `checked`. */
     suspend fun getTask(token: String, taskId: String): Result<TodoistTask?> = runCatching {
         val response = client.get("$BASE_URL/tasks/$taskId") { bearerAuth(token) }

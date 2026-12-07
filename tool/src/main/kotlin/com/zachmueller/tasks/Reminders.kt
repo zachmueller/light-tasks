@@ -156,7 +156,7 @@ fun buildReminderSection(
     val rows = pins.map { pin ->
         val task = latestTasksById[pin.taskId] ?: pin.task
         UpcomingRow(
-            content = task.content,
+            content = readableText(task.content),
             timeLabel = task.due?.let { pinnedDueLabel(it, today, zone) },
             isRecurring = task.due?.isRecurring == true,
             task = task,

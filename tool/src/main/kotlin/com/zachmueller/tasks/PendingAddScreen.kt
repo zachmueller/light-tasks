@@ -81,7 +81,7 @@ class PendingAddScreen(
                             .padding(horizontal = 1f.gridUnitsAsDp()),
                     ) {
                         LightText(
-                            text = add.text,
+                            text = readableText(add.text),
                             variant = LightTextVariant.Heading,
                             modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                         )

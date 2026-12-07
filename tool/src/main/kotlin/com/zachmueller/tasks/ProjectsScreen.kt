@@ -368,7 +368,7 @@ private fun SectionHeading(name: String, first: Boolean) {
 private fun ProjectTaskRow(row: ProjectRow, onClick: () -> Unit) {
     val label = buildString {
         row.dueLabel?.let { append(it).append("  ") }
-        append(row.task.content)
+        append(readableText(row.task.content))
     }
     LightText(
         text = label,

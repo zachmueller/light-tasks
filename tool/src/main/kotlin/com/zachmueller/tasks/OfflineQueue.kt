@@ -153,7 +153,7 @@ fun buildNotSyncedSection(pending: List<PendingAction>): UpcomingSection? {
     if (adds.isEmpty()) return null
     val rows = adds.sortedBy { it.createdAtMillis }.map { add ->
         UpcomingRow(
-            content = add.text,
+            content = readableText(add.text),
             timeLabel = if (add.failure != null) FAILED_LABEL else null,
             isRecurring = false,
             task = TodoistTask(id = add.id, content = add.text),

@@ -55,7 +55,7 @@ class ReminderSync(
             notifications.schedule(
                 id = alert.alertId,
                 triggerAtMillis = alert.fireAtMillis,
-                title = task.content,
+                title = readableText(task.content),
                 text = task.due?.let { formatDueDetail(it, LocalDate.now(zone), zone) }?.let { "Due $it" } ?: "Reminder",
             )
         }

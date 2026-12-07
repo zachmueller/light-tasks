@@ -12,12 +12,50 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    due date (time, repeat), assignee, labels and description on a form. Todoist still reads
    the title with quick add ("Buy milk tomorrow 5pm"); picks win. Works offline (see below).
 3. **Task detail**: tap a task to see its due date (and repeat pattern), priority, project,
-   labels and description, with a **COMPLETE** button that closes it in Todoist. Works offline.
+   labels, description and comments, with a **COMPLETE** button that closes it in Todoist.
+   Works offline (comments as of the task's last visit).
 4. **Projects** from the folder on the right of the bottom bar: every active project, then all
    of a project's tasks, dated or not, grouped by section (see below).
 
 Out of scope for v1: editing tasks. Undated tasks don't show on Upcoming; they're in their
 project (Projects).
+
+## Links and comments (built 2026-12-07)
+
+Goal: tasks often carry links (`[text](url)`) and attachments that can't be opened on the
+phone, so show them as readable text instead of raw markdown.
+
+### Behavior
+
+- **Links, everywhere a title or description shows** (Upcoming, Projects, NOT SYNCED, the
+  detail screen, reminder alerts): a markdown link shows as its text with **↗** touching it,
+  no space: `Read [the spec](https://…) first` → `Read the spec↗ first`. Image links
+  (`![alt](url)`) read the same; an empty `[](url)` shows the url. Not tappable.
+- **Bare URLs** (`https://…` not in a markdown link) are left exactly as typed. Other markdown
+  (bold, italics) is left alone too.
+- **Comments, detail screen only**: a COMMENTS section under the description lists each
+  comment, oldest first: when it was posted ("Yesterday, 4:05 PM"), its text (links cleaned as
+  above) and, if it has one, its attachment's file name as "Attached: Receipt.pdf". A link
+  attachment shows its title, else its url. Attachments can't be opened from the phone.
+- Comments are saved each time a task's detail screen loads them (only then: nothing is
+  fetched ahead of time). Opening a task shows the saved copy at once, then fetches afresh; if
+  the fetch fails the saved copy stays, with no message. Nothing shows while loading or when
+  there are none. Only a task whose details were never loaded online shows a message:
+  offline "Comments can't load offline.", a Todoist error "Couldn't load comments." (a
+  rejected token isn't re-prompted from here).
+
+### How it's built
+
+- `TodoistText.kt` (pure, unit-tested): `readableText()` (one regex; urls may hold one level of
+  balanced parentheses, or be `<…>`-wrapped) and `commentViews()` for the detail screen.
+- The arrow is a plain text character rather than a drawn inline icon: an inline icon needs an
+  extra layout slot per link, the arrow costs nothing.
+- `GET /comments?task_id=…&limit=200`, paginated. Todoist puts attachments on comments
+  (`file_attachment.file_name`), never on the task. The task's `note_count` can't be used to
+  skip the call: Todoist documents it as deprecated and always 0.
+- Cache: `comments_json` in DataStore, task id → its comments (an empty list is kept too, so an
+  offline revisit shows nothing rather than a message). The 200 most recently opened tasks are
+  kept; older ones drop.
 
 ## Browsing projects (built 2026-12-07)
 
@@ -275,13 +313,14 @@ later LightOS. When it is, add the request back:
 | `TodoistModels.kt` | The few task fields the tool uses; unknown fields are ignored. |
 | `TodoistUpcoming.kt` | Pure, Android-free grouping/sorting and due/priority formatting (unit-tested). |
 | `ProjectsScreen.kt` / `ProjectTasks.kt` / `FolderIcon.kt` | Projects: the project list and a project's tasks; pure grouping (unit-tested); the bottom-bar folder. |
-| `TaskDetailScreen.kt` | Task detail: COMPLETE (queued), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
+| `TodoistText.kt` | Pure: markdown links → readable text + ↗, and comments for the detail screen (unit-tested). |
+| `TaskDetailScreen.kt` | Task detail (fetches its comments): COMPLETE (queued), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
 | `PendingAddScreen.kt` | A queued add from NOT SYNCED: REMOVE, plus RETRY if Todoist refused it. |
 | `OfflineQueue.kt` / `OfflineSync.kt` | The offline queue: pure logic, then DataStore, the flush lock and the background `flush-queue` job. |
 | `SettingsScreen.kt` | Snooze, sync interval, Todoist token. |
 | `Reminders.kt` | Pure reminder logic: fire times, alert ids, planning/reconciling, pins, snooze (unit-tested). |
 | `ReminderSync.kt` / `ReminderStore.kt` | Scheduling against `LightNotifications`, the background job, and DataStore state. |
-| `TodoistPreferences.kt` | DataStore keys: the API token, and JSON caches of the last fetch and the lookups (so the list and form work offline). |
+| `TodoistPreferences.kt` | DataStore keys: the API token, and JSON caches of the last fetch, the lookups and opened tasks' comments (so they work offline). |
 
 Behavior worth knowing:
 
@@ -306,6 +345,8 @@ Behavior worth knowing:
 - Both send `X-Request-Id: <queued action id>` (see Working offline).
 - **Reminders**: `GET /reminders`, paginated (verified 2026-12-07: 20 on this account).
   Single task: `GET /tasks/{id}` (404 when deleted, `checked` when completed).
+- **Comments**: `GET /comments?task_id=…` (`limit` up to 200), paginated; attachments are on
+  comments. Task `note_count` is deprecated and always 0 (docs, checked 2026-12-07).
 - **`due.date`** is `yyyy-MM-dd` (all-day) or `yyyy-MM-ddTHH:mm:ss[Z|±offset]` (timed);
   there is no separate `datetime` field. Zoned values are converted to the device zone.
 
@@ -335,7 +376,9 @@ dropped when Todoist refuses an action, the NOT SYNCED section and the title. An
 lookups ordering, the form's picker rules, due fields and repeat phrases, the calendar grid,
 12-hour times, and the multi-step send (order, resuming, refused steps). And the project view:
 section order, unsectioned first, empty sections dropped, manual order, sub-task nesting, short
-due labels and the title.
+due labels and the title. And links and comments: link text + ↗, bare URLs untouched, urls with
+parentheses, image and empty links, comment order, deleted/empty comments dropped, attachment
+names, posted dates and which tasks' comments the cache keeps.
 
 ## History
 

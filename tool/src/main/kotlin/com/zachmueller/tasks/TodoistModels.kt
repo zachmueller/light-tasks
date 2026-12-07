@@ -146,6 +146,36 @@ data class ReminderPage(
     @SerialName("next_cursor") val nextCursor: String? = null,
 )
 
+/**
+ * A comment on a task (`GET /comments?task_id=…`). Todoist keeps attachments on comments, one
+ * at most each. The task's own `note_count` can't say whether there are any: Todoist documents
+ * it as deprecated and always 0.
+ */
+@Serializable
+data class TodoistComment(
+    val id: String = "",
+    val content: String = "",
+    @SerialName("posted_at") val postedAt: String? = null,
+    @SerialName("file_attachment") val fileAttachment: TodoistAttachment? = null,
+    @SerialName("is_deleted") val isDeleted: Boolean = false,
+)
+
+/** Only the name is used: attachments can't be opened from the phone. */
+@Serializable
+data class TodoistAttachment(
+    @SerialName("file_name") val fileName: String? = null,
+    @SerialName("resource_type") val resourceType: String? = null,
+    /** Link attachments (`resource_type` "url") have a title and url instead of a file name. */
+    val title: String? = null,
+    val url: String? = null,
+)
+
+@Serializable
+data class CommentPage(
+    val results: List<TodoistComment> = emptyList(),
+    @SerialName("next_cursor") val nextCursor: String? = null,
+)
+
 /** Request body for the quick-add endpoint (`POST /tasks/quick`). */
 @Serializable
 data class QuickAddRequest(

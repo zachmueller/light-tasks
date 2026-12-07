@@ -22,4 +22,7 @@ internal object TodoistPreferences {
 
     /** JSON-encoded project id → its tasks, from the last fetch of each project opened (for offline). */
     val PROJECT_TASKS_JSON = stringPreferencesKey("project_tasks_json")
+
+    /** JSON-encoded task id → its comments, saved each time a task's detail screen loads them (for offline). */
+    val COMMENTS_JSON = stringPreferencesKey("comments_json")
 }

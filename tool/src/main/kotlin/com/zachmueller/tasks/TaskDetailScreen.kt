@@ -1,5 +1,6 @@
 package com.zachmueller.tasks
 
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.viewModelScope
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
@@ -35,6 +37,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneId
 import com.thelightphone.sdk.ui.lightClickable
@@ -54,7 +58,24 @@ sealed class TaskDetailResult {
     data class Snoozed(val untilMillis: Long) : TaskDetailResult()
 }
 
+/**
+ * The task's comments: the copy saved on the last visit, then fetched afresh each time the screen
+ * opens (Todoist can't say beforehand if there are any).
+ */
+sealed class CommentsState {
+    data object Loading : CommentsState()
+
+    data class Loaded(val comments: List<CommentView>) : CommentsState()
+
+    /** No connection, and this task's comments were never loaded before. */
+    data object Offline : CommentsState()
+
+    /** Todoist answered with an error. */
+    data object Failed : CommentsState()
+}
+
 data class TaskDetailUiState(
+    val comments: CommentsState = CommentsState.Loading,
     /** Showing the snooze choices (snooze setting: ask each time). */
     val choosingSnooze: Boolean = false,
     /** Set when the screen should close with this result. */
@@ -62,14 +83,67 @@ data class TaskDetailUiState(
 )
 
 class TaskDetailViewModel(
-    dataStore: DataStore<Preferences>,
+    private val dataStore: DataStore<Preferences>,
+    private val taskId: String,
+    private val api: TodoistApi = TodoistApi(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
 ) : LightViewModel<TaskDetailResult>() {
     private val store = ReminderStore(dataStore)
+    private val json = Json { ignoreUnknownKeys = true }
 
     private val _uiState = MutableStateFlow(TaskDetailUiState())
     val uiState: StateFlow<TaskDetailUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch { loadComments() }
+    }
+
+    /** The copy saved on the last visit straight away (works offline), then a fresh fetch. */
+    private suspend fun loadComments() {
+        val cached = readCommentCache()?.get(taskId)
+        cached?.let { show(it) }
+        val token = runCatching { dataStore.data.first()[TodoistPreferences.API_TOKEN] }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+        if (token == null) {
+            if (cached == null) show(emptyList())
+            return
+        }
+        api.getComments(token, taskId).fold(
+            onSuccess = { comments ->
+                show(comments)
+                persist(comments)
+            },
+            onFailure = { error ->
+                // a rejected token is re-prompted for by the home screen, not from here
+                Log.w(TAG, "couldn't fetch comments", error)
+                // keep showing the saved copy; the message is only for a task never seen online
+                if (cached == null) {
+                    val state = if (error is IOException) CommentsState.Offline else CommentsState.Failed
+                    _uiState.update { it.copy(comments = state) }
+                }
+            },
+        )
+    }
+
+    private fun show(comments: List<TodoistComment>) = _uiState.update {
+        it.copy(comments = CommentsState.Loaded(commentViews(comments, LocalDate.now(zone()), zone())))
+    }
+
+    private suspend fun readCommentCache(): Map<String, List<TodoistComment>>? =
+        runCatching { dataStore.data.first()[TodoistPreferences.COMMENTS_JSON] }.getOrNull()
+            ?.let { raw -> runCatching { json.decodeFromString<Map<String, List<TodoistComment>>>(raw) }.getOrNull() }
+
+    private suspend fun persist(comments: List<TodoistComment>) {
+        runCatching {
+            dataStore.edit { prefs ->
+                val all = prefs[TodoistPreferences.COMMENTS_JSON]
+                    ?.let { raw -> runCatching { json.decodeFromString<Map<String, List<TodoistComment>>>(raw) }.getOrNull() }
+                    .orEmpty()
+                prefs[TodoistPreferences.COMMENTS_JSON] = json.encodeToString(withCachedComments(all, taskId, comments))
+            }
+        }.onFailure { Log.w(TAG, "couldn't save comments", it) }
+    }
 
     // queued rather than sent here, so it works offline; the home screen syncs it
     fun complete() = _uiState.update { it.copy(result = TaskDetailResult.Completed) }
@@ -99,6 +173,14 @@ class TaskDetailViewModel(
         return true
     }
 
+    override fun onCleared() {
+        super.onCleared()
+        api.close()
+    }
+
+    private companion object {
+        const val TAG = "TaskDetail"
+    }
 }
 
 /**
@@ -117,7 +199,7 @@ class TaskDetailScreen(
     override val viewModelClass: Class<TaskDetailViewModel>
         get() = TaskDetailViewModel::class.java
 
-    override fun createViewModel(): TaskDetailViewModel = TaskDetailViewModel(lightContext.dataStore)
+    override fun createViewModel(): TaskDetailViewModel = TaskDetailViewModel(lightContext.dataStore, task.id)
 
     @Composable
     override fun Content() {
@@ -152,7 +234,7 @@ class TaskDetailScreen(
                             .padding(horizontal = 1f.gridUnitsAsDp()),
                     ) {
                         LightText(
-                            text = task.content,
+                            text = readableText(task.content),
                             variant = LightTextVariant.Heading,
                             modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                         )
@@ -162,11 +244,12 @@ class TaskDetailScreen(
                         }
                         if (task.description.isNotBlank()) {
                             LightText(
-                                text = task.description,
+                                text = readableText(task.description),
                                 variant = LightTextVariant.Copy,
                                 modifier = Modifier.padding(top = 1f.gridUnitsAsDp(), bottom = 1f.gridUnitsAsDp()),
                             )
                         }
+                        Comments(state.comments)
                     }
 
                     LightBottomBar(
@@ -257,6 +340,50 @@ private fun SnoozeChoices(onChoose: (SnoozeOption) -> Unit, onCancel: () -> Unit
         }
     }
 }
+
+/**
+ * COMMENTS under the description: each one's date, text and attachment name. Nothing while
+ * loading or when there are none, since most tasks have none and a placeholder would flash.
+ */
+@Composable
+private fun Comments(state: CommentsState) {
+    val message = when (state) {
+        CommentsState.Loading -> return
+        is CommentsState.Loaded -> if (state.comments.isEmpty()) return else null
+        CommentsState.Offline -> COMMENTS_OFFLINE_MESSAGE
+        CommentsState.Failed -> COMMENTS_FAILED_MESSAGE
+    }
+    LightText(
+        text = COMMENTS_HEADER,
+        variant = LightTextVariant.Detail,
+        lighten = true,
+        modifier = Modifier.padding(top = 1f.gridUnitsAsDp(), bottom = 0.25f.gridUnitsAsDp()),
+    )
+    if (message != null) {
+        LightText(
+            text = message,
+            variant = LightTextVariant.Copy,
+            lighten = true,
+            modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
+        )
+        return
+    }
+    (state as CommentsState.Loaded).comments.forEach { comment ->
+        Column(modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp())) {
+            comment.posted?.let { LightText(text = it, variant = LightTextVariant.Detail, lighten = true) }
+            if (comment.text.isNotBlank()) LightText(text = comment.text, variant = LightTextVariant.Copy)
+            // a name only: attachments can't be opened from the phone
+            comment.attachment?.let {
+                LightText(text = "$ATTACHMENT_PREFIX$it", variant = LightTextVariant.Copy, lighten = true)
+            }
+        }
+    }
+}
+
+internal const val COMMENTS_HEADER = "COMMENTS"
+internal const val ATTACHMENT_PREFIX = "Attached: "
+internal const val COMMENTS_OFFLINE_MESSAGE = "Comments can't load offline."
+internal const val COMMENTS_FAILED_MESSAGE = "Couldn't load comments."
 
 @Composable
 private fun DetailLine(label: String, value: String) {
