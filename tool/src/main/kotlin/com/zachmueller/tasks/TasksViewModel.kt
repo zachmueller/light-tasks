@@ -102,6 +102,7 @@ class TasksViewModel(
     private val json = Json { ignoreUnknownKeys = true }
     private val store = ReminderStore(dataStore)
     private val queue = PendingActionStore(dataStore)
+    private val tokens = TokenStore(dataStore)
     private val reminderSync = ReminderSync(store, notifications, api, clock, zone)
 
     private val _uiState = MutableStateFlow(TasksUiState())
@@ -187,7 +188,7 @@ class TasksViewModel(
 
     private suspend fun loadStoredState() {
         val prefs = runCatching { dataStore.data.first() }.getOrNull()
-        token = prefs?.get(TodoistPreferences.API_TOKEN)?.takeIf { it.isNotBlank() }
+        token = tokens.read()
         if (token == null) {
             askForToken()
             return
@@ -226,8 +227,7 @@ class TasksViewModel(
     /** Settings changed the token: pick it up and refetch everything with it. */
     fun onTokenChanged() {
         viewModelScope.launch {
-            token = runCatching { dataStore.data.first()[TodoistPreferences.API_TOKEN] }.getOrNull()
-                ?.takeIf { it.isNotBlank() }
+            token = tokens.read()
             refreshJob?.cancel()
             refresh(showLoading = true)
         }
@@ -493,13 +493,9 @@ class TasksViewModel(
         }
     }
 
+    // if saving fails the token still works until Tasks closes; it's asked for again next launch
     private suspend fun persistToken(value: String) {
-        runCatching {
-            dataStore.edit { prefs ->
-                if (value.isBlank()) prefs.remove(TodoistPreferences.API_TOKEN)
-                else prefs[TodoistPreferences.API_TOKEN] = value
-            }
-        }
+        runCatching { tokens.save(value) }.onFailure { Log.w(TAG, "couldn't save the token", it) }
     }
 
     private suspend fun persistTasks(tasks: List<TodoistTask>) {

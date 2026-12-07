@@ -110,8 +110,7 @@ class TaskDetailViewModel(
     private suspend fun loadComments() {
         val cached = readCommentCache()?.get(taskId)
         cached?.let { show(it) }
-        val token = runCatching { dataStore.data.first()[TodoistPreferences.API_TOKEN] }.getOrNull()
-            ?.takeIf { it.isNotBlank() }
+        val token = TokenStore(dataStore).read()
         if (token == null) {
             if (cached == null) show(emptyList())
             return

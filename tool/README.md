@@ -366,11 +366,13 @@ later LightOS. When it is, add the request back:
 | `SettingsScreen.kt` | Snooze, sync interval, Todoist token. |
 | `Reminders.kt` | Pure reminder logic: fire times, alert ids, planning/reconciling, pins, snooze (unit-tested). |
 | `ReminderSync.kt` / `ReminderStore.kt` | Scheduling against `LightNotifications`, the background job, and DataStore state. |
-| `TodoistPreferences.kt` | DataStore keys: the API token, and JSON caches of the last fetch, the lookups and opened tasks' comments (so they work offline). |
+| `TokenStore.kt` | The only reader/writer of the token: AES-GCM with an Android Keystore key, moves a plaintext token from older versions (unit-tested with a fake cipher). |
+| `TodoistPreferences.kt` | DataStore keys: the encrypted API token, and JSON caches of the last fetch, the lookups and opened tasks' comments (so they work offline). |
 
 Behavior worth knowing:
 
 - **Token**: entered once on first launch (password field). A 401/403 clears it and re-prompts.
+  Stored encrypted (see Token storage below).
 - **Refresh**: on every return to the screen (not when coming back from the editor).
   The title shows "Upcoming…" while a refresh is running.
 
@@ -398,6 +400,35 @@ Behavior worth knowing:
 - **`due.date`** is `yyyy-MM-dd` (all-day) or `yyyy-MM-ddTHH:mm:ss[Z|±offset]` (timed);
   there is no separate `datetime` field. Zoned values are converted to the device zone.
 
+## Token storage (2026-12-07)
+
+The Todoist token gives full access to the account and doesn't expire, so it isn't kept in
+plaintext. `TokenStore` encrypts it with AES-256-GCM using a key created in the Android
+Keystore (the approach of the SDK's `authenticator` example; the SDK has no secure-storage
+API of its own), and saves Base64(IV + ciphertext) under `api_token_encrypted` in the shared
+DataStore. A plaintext `api_token` saved by an earlier build is encrypted and removed on the
+first read, in one DataStore transaction. If the token can't be decrypted, the tool asks for
+it again rather than deleting it, so a brief Keystore failure doesn't lose it. The key has no
+user-auth or unlocked-device requirement, because background sync runs while the phone is locked.
+
+What this covers: a copy of the tool's files taken off the phone (a file-level dump, a
+debuggable build's `run-as`) no longer shows the token. What it doesn't:
+
+- **Code running as the tool** can still use the Keystore key. That includes an update signed
+  with the same key: while it's signed with the public `lightsdk-dev` key, anyone who can
+  install tools on the phone can push one under `com.zachmueller.tasks` and read the token.
+  A Light-signed release fixes that.
+- **Debug builds are debuggable**, so with USB debugging on, `run-as` gives a shell as the tool.
+  It can't `cat` the token any more, but a determined person could run code as the tool. Turn
+  USB debugging off when not developing.
+- **The cached task data** (tasks, projects, comments) is still plaintext. Only the token is
+  sensitive enough to justify it.
+- **If the token leaks**, revoke it in Todoist → Settings → Integrations → Developer (issue a
+  new one) and enter the new one in Settings.
+
+The tool doesn't use Tool Manager or backups, so none of this leaves the phone, and the token
+only goes to `api.todoist.com` over HTTPS as a bearer header. HTTP logging is off.
+
 ## Setup
 
 1. Get a Todoist API token: Todoist → Settings → Integrations → Developer.
@@ -409,7 +440,7 @@ Behavior worth knowing:
    adb shell am start -n com.zachmueller.tasks/com.thelightphone.sdk.LightActivity
    ```
 
-3. On first launch, enter the token. It persists across restarts.
+3. On first launch, enter the token. It persists across restarts, encrypted (see Token storage).
 
 ## Tests
 
@@ -428,7 +459,9 @@ due labels and the title. And links and comments: link text + ↗, bare URLs unt
 parentheses, image and empty links, comment order, deleted/empty comments dropped, attachment
 names, posted dates and which tasks' comments the cache keeps. And rescheduling: kept times
 (floating, fixed and across daylight saving), repeat phrases sent only for recurring tasks, NO
-DATE, per-command errors, and queued reschedules shown at their new date.
+DATE, per-command errors, and queued reschedules shown at their new date. And token storage:
+only the encrypted form is saved, plaintext tokens from older builds are moved, failed
+encryption keeps the old one, and an undecryptable token re-prompts without being deleted.
 
 ## History
 

@@ -125,7 +125,7 @@ const val FLUSH_JOB_KEY = "flush-queue"
  */
 @LightJob(FLUSH_JOB_KEY)
 val flushQueueJob: LightJobHandler = { ctx, _ ->
-    val token = runCatching { ctx.dataStore.data.first()[TodoistPreferences.API_TOKEN] }.getOrNull()
+    val token = TokenStore(ctx.dataStore).read()
     val store = PendingActionStore(ctx.dataStore)
     when {
         // the home screen asks for a token; the queue goes once one is entered

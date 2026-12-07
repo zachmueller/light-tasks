@@ -8,8 +8,14 @@ import androidx.datastore.preferences.core.stringPreferencesKey
  * `WeatherPreferences`.
  */
 internal object TodoistPreferences {
-    /** The Todoist API token pasted by the user. */
+    /**
+     * The Todoist API token in plaintext, as versions before [API_TOKEN_ENCRYPTED] saved it. Only
+     * read so [TokenStore] can encrypt it and remove it; never written.
+     */
     val API_TOKEN = stringPreferencesKey("api_token")
+
+    /** The Todoist API token, encrypted with a Keystore key. Read and write it through [TokenStore] only. */
+    val API_TOKEN_ENCRYPTED = stringPreferencesKey("api_token_encrypted")
 
     /** JSON-encoded cache of the last successful Upcoming fetch (for offline). */
     val TASKS_JSON = stringPreferencesKey("tasks_json")

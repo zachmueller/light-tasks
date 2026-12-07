@@ -1,5 +1,6 @@
 package com.zachmueller.tasks
 
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,7 +12,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.viewModelScope
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+private const val TAG = "Settings"
+
 /** Returned to the home screen so it can react to changes that affect it. */
 sealed class SettingsResult {
     data object TokenChanged : SettingsResult()
@@ -44,6 +46,7 @@ class SettingsViewModel(
     private val onSyncIntervalChanged: (SyncInterval) -> Unit,
 ) : LightViewModel<SettingsResult>() {
     private val store = ReminderStore(dataStore)
+    private val tokens = TokenStore(dataStore)
 
     val snoozeMode: StateFlow<SnoozeMode> =
         store.snoozeMode.stateIn(viewModelScope, SharingStarted.Eagerly, SnoozeMode.DEFAULT)
@@ -69,7 +72,9 @@ class SettingsViewModel(
         val value = raw.trim()
         if (value.isEmpty()) return
         tokenChanged = true
-        viewModelScope.launch { dataStore.edit { it[TodoistPreferences.API_TOKEN] = value } }
+        viewModelScope.launch {
+            runCatching { tokens.save(value) }.onFailure { Log.w(TAG, "couldn't save the token", it) }
+        }
     }
 }
 

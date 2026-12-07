@@ -129,6 +129,7 @@ class ProjectTasksViewModel(
     private val json = Json { ignoreUnknownKeys = true }
     private val queue = PendingActionStore(dataStore)
     private val reminders = ReminderStore(dataStore)
+    private val tokens = TokenStore(dataStore)
 
     private val _uiState = MutableStateFlow(ProjectTasksUiState())
     val uiState: StateFlow<ProjectTasksUiState> = _uiState.asStateFlow()
@@ -203,8 +204,7 @@ class ProjectTasksViewModel(
     }
 
     private suspend fun fetchOnce() {
-        val token = runCatching { dataStore.data.first()[TodoistPreferences.API_TOKEN] }.getOrNull()
-            ?.takeIf { it.isNotBlank() }
+        val token = tokens.read()
         if (token == null) {
             // the home screen asks for one; nothing to fetch with until then
             _uiState.update { it.copy(offline = true) }

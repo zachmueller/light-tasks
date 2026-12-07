@@ -98,7 +98,7 @@ const val SYNC_JOB_KEY = "sync-reminders"
 /** The periodic background sync: send the offline queue, refresh the Upcoming cache and re-plan reminder alerts. */
 @LightJob(SYNC_JOB_KEY)
 val syncRemindersJob: LightJobHandler = { ctx, _ ->
-    val token = runCatching { ctx.dataStore.data.first()[TodoistPreferences.API_TOKEN] }.getOrNull()
+    val token = TokenStore(ctx.dataStore).read()
     if (token.isNullOrBlank()) {
         LightJobResult.Success(emptyMap(), null, "no token")
     } else {
