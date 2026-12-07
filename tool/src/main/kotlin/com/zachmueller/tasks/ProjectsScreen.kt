@@ -155,13 +155,17 @@ class ProjectTasksViewModel(
         viewModelScope.launch {
             queue.actions.collect { latest ->
                 val left = completingIds(pending) - completingIds(latest)
+                val latestIds = latest.map { it.id }.toSet()
+                // reschedules that left the queue: keep their new date until the fetch confirms it
+                val rescheduled = pending.filterIsInstance<PendingAction.Reschedule>().filter { it.id !in latestIds }
                 pending = latest
                 // sent: gone from Todoist (or moved to its next date, which the fetch brings back)
                 val sent = left - undone
                 undone -= left
                 if (sent.isNotEmpty()) tasks = tasks?.filterNot { it.id in sent }
+                if (rescheduled.isNotEmpty()) tasks = tasks?.let { withPendingReschedules(it, rescheduled, zone()) }
                 render()
-                if (sent.isNotEmpty()) fetch()
+                if (sent.isNotEmpty() || rescheduled.isNotEmpty()) fetch()
             }
         }
         viewModelScope.launch {

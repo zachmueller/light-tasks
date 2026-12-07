@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import com.thelightphone.sdk.ui.lightClickable
 
@@ -56,6 +57,9 @@ sealed class TaskDetailResult {
 
     /** Unpin, and fire again at [untilMillis]. */
     data class Snoozed(val untilMillis: Long) : TaskDetailResult()
+
+    /** Queue a move to [date] at the same time of day (null = no date); unpins too. */
+    data class Rescheduled(val date: LocalDate?) : TaskDetailResult()
 }
 
 /**
@@ -78,6 +82,9 @@ data class TaskDetailUiState(
     val comments: CommentsState = CommentsState.Loading,
     /** Showing the snooze choices (snooze setting: ask each time). */
     val choosingSnooze: Boolean = false,
+    /** Showing the Reschedule calendar, on [calendarMonth]. */
+    val choosingDate: Boolean = false,
+    val calendarMonth: YearMonth = YearMonth.now(),
     /** Set when the screen should close with this result. */
     val result: TaskDetailResult? = null,
 )
@@ -166,10 +173,28 @@ class TaskDetailViewModel(
 
     fun cancelSnoozeChoice() = _uiState.update { it.copy(choosingSnooze = false) }
 
-    // back from the snooze choices returns to the task, not the list
+    /** RESCHEDULE: the calendar, on the month of [currentDay] (the task's due date), else this month. */
+    fun openReschedule(currentDay: LocalDate?) = _uiState.update {
+        it.copy(choosingDate = true, calendarMonth = YearMonth.from(currentDay ?: LocalDate.now(zone())))
+    }
+
+    fun changeCalendarMonth(by: Long) = _uiState.update { it.copy(calendarMonth = it.calendarMonth.plusMonths(by)) }
+
+    /** A day was picked ([date]), or NO DATE (null): queued by the home screen, like COMPLETE. */
+    fun reschedule(date: LocalDate?) = _uiState.update {
+        it.copy(choosingDate = false, result = TaskDetailResult.Rescheduled(date))
+    }
+
+    fun cancelReschedule() = _uiState.update { it.copy(choosingDate = false) }
+
+    // back from the snooze choices or the calendar returns to the task, not the list
     override fun onBackPressed(): Boolean {
-        if (!_uiState.value.choosingSnooze) return false
-        cancelSnoozeChoice()
+        val state = _uiState.value
+        when {
+            state.choosingDate -> cancelReschedule()
+            state.choosingSnooze -> cancelSnoozeChoice()
+            else -> return false
+        }
         return true
     }
 
@@ -184,9 +209,9 @@ class TaskDetailViewModel(
 }
 
 /**
- * One task's details, with COMPLETE. A task pinned by a fired reminder ([pinned]) also gets
- * SNOOZE and DISMISS. A task completed here but not yet synced ([completionPending]) gets only
- * UNDO. Returns a [TaskDetailResult] to the home screen.
+ * One task's details, with RESCHEDULE and COMPLETE (as calendar and check icons). A task pinned by
+ * a fired reminder ([pinned]) also gets SNOOZE and DISMISS. A task completed here but not yet
+ * synced ([completionPending]) gets only UNDO. Returns a [TaskDetailResult] to the home screen.
  */
 class TaskDetailScreen(
     sealedActivity: SealedLightActivity,
@@ -252,6 +277,16 @@ class TaskDetailScreen(
                         Comments(state.comments)
                     }
 
+                    val reschedule = LightBarButton.Icon(
+                        painter = rememberCalendarIconPainter(),
+                        onClick = { viewModel.openReschedule(currentDueDay(task.due, ZoneId.systemDefault())) },
+                        contentDescription = "Reschedule",
+                    )
+                    val complete = LightBarButton.LightIcon(
+                        icon = LightIcons.ACCEPT,
+                        onClick = viewModel::complete,
+                        contentDescription = "Complete",
+                    )
                     LightBottomBar(
                         items = if (completionPending) {
                             listOf(
@@ -260,36 +295,47 @@ class TaskDetailScreen(
                                 null,
                             )
                         } else if (pinned) {
-                            // three words don't fit the bar on the LP3, so pinned tasks get icons
+                            // icons throughout: the words don't fit the bar on the LP3
                             listOf(
                                 LightBarButton.LightIcon(
                                     icon = LightIcons.ALARM,
                                     onClick = viewModel::snooze,
                                     contentDescription = "Snooze",
                                 ),
+                                reschedule,
                                 LightBarButton.LightIcon(
                                     icon = LightIcons.CLOSE,
                                     onClick = viewModel::dismissReminder,
                                     contentDescription = "Dismiss reminder",
                                 ),
-                                LightBarButton.LightIcon(
-                                    icon = LightIcons.ACCEPT,
-                                    onClick = viewModel::complete,
-                                    contentDescription = "Complete",
-                                ),
+                                complete,
                             )
                         } else {
-                            listOf(
-                                null,
-                                LightBarButton.Text(text = "COMPLETE", onClick = viewModel::complete),
-                                null,
-                            )
+                            listOf(reschedule, complete)
                         },
                     )
                 }
 
                 if (state.choosingSnooze) {
                     SnoozeChoices(onChoose = viewModel::snoozeFor, onCancel = viewModel::cancelSnoozeChoice)
+                }
+
+                if (state.choosingDate) {
+                    DatePicker(
+                        month = state.calendarMonth,
+                        selected = currentDueDay(task.due, ZoneId.systemDefault()),
+                        today = LocalDate.now(),
+                        onChoose = viewModel::reschedule,
+                        onChangeMonth = viewModel::changeCalendarMonth,
+                        onBack = viewModel::cancelReschedule,
+                        title = "Reschedule",
+                        // nothing to clear on a task with no date
+                        bottomBar = if (task.due == null) null else listOf(
+                            null,
+                            LightBarButton.Text(text = "NO DATE", onClick = { viewModel.reschedule(null) }),
+                            null,
+                        ),
+                    )
                 }
             }
         }

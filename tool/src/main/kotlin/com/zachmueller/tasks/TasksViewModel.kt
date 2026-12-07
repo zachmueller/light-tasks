@@ -58,7 +58,7 @@ data class TasksUiState(
     val pinnedTaskIds: Set<String> = emptySet(),
     /** The last try to reach Todoist failed for lack of a connection (or the phone reports none). */
     val offline: Boolean = false,
-    /** Queued adds and completes still to send (rejected adds excluded). */
+    /** Queued adds, reschedules and completes still to send (rejected adds excluded). */
     val toSync: Int = 0,
 )
 
@@ -72,6 +72,9 @@ internal const val TOKEN_ERROR_MESSAGE =
 internal const val EMPTY_TOKEN_MESSAGE = "Please enter your Todoist API token."
 
 private const val TAG = "TasksViewModel"
+
+// how far ahead Upcoming reaches (its filter is "overdue | 30 days")
+private const val UPCOMING_DAYS = 30L
 
 // a pin only buzzes if its alert is this fresh; catching up on old ones when Tasks opens is silent
 private val BUZZ_FRESHNESS = 2.minutes
@@ -260,6 +263,13 @@ class TasksViewModel(
                     store.removePin(task.id)
                     syncQueue()
                 }
+                is TaskDetailResult.Rescheduled -> {
+                    val due = result.date?.let { rescheduledDue(task.due, it, zone()) }
+                    queue.add(PendingAction.Reschedule(id = newId(), task = task, due = due, createdAtMillis = clock()))
+                    // moved on, like a dismiss; Todoist re-times its relative reminders
+                    store.removePin(task.id)
+                    syncQueue()
+                }
                 TaskDetailResult.UndoComplete -> queue.removeCompletion(task.id)
                 TaskDetailResult.Dismissed -> store.removePin(task.id)
                 is TaskDetailResult.Snoozed -> snooze(task, result.untilMillis)
@@ -366,6 +376,8 @@ class TasksViewModel(
             // a completed task leaves the list now, not after the fetch (which may fail); this
             // runs before it leaves the queue, so the row never shows un-struck in between
             if (sent is PendingAction.Complete) tasks = tasks?.filterNot { it.id == sent.task.id }
+            // likewise a reschedule keeps its new date rather than flicking back until the fetch
+            if (sent is PendingAction.Reschedule) tasks = tasks?.let { withPendingReschedules(it, listOf(sent), zone()) }
         }
         if (flushed.stoppedBy == SendFailure.TokenRejected) {
             _uiState.update { it.copy(refreshing = false) }
@@ -432,9 +444,11 @@ class TasksViewModel(
         if (_uiState.value.mode is TasksMode.TokenInput) return
         val zone = zone()
         val today = today()
-        val reminderSection = buildReminderSection(pins, list.associateBy { it.id }, today, zone)
+        // queued reschedules show at their new date straight away
+        val shown = withPendingReschedules(list, pending, zone, addMissingUntil = today.plusDays(UPCOMING_DAYS))
+        val reminderSection = buildReminderSection(pins, shown.associateBy { it.id }, today, zone)
         val sections = markPendingCompletions(
-            listOfNotNull(reminderSection, buildNotSyncedSection(pending)) + buildUpcomingSections(list, today, zone),
+            listOfNotNull(reminderSection, buildNotSyncedSection(pending)) + buildUpcomingSections(shown, today, zone),
             pending,
         )
         _uiState.update {

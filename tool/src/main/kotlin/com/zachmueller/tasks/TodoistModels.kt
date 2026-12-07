@@ -117,12 +117,17 @@ data class SyncResponse(
  *  - `yyyy-MM-ddTHH:mm:ss` (optionally with a `Z`/offset suffix) for a timed task.
  *
  * See [TodoistUpcoming] for how the two forms are told apart.
+ *
+ * [timezone] is set only for a fixed-timezone time (a `Z` date); [lang] is the language [string]
+ * is in. Both are sent back unchanged when the task is rescheduled (see [rescheduleArgs]).
  */
 @Serializable
 data class TodoistDue(
     val date: String = "",
     val string: String? = null,
     @SerialName("is_recurring") val isRecurring: Boolean = false,
+    val timezone: String? = null,
+    val lang: String? = null,
 )
 
 /**

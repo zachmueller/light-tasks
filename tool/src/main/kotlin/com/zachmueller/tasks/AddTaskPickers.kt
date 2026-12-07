@@ -157,8 +157,10 @@ internal fun DatePicker(
     onChoose: (LocalDate) -> Unit,
     onChangeMonth: (Long) -> Unit,
     onBack: () -> Unit,
+    title: String = "Date",
+    bottomBar: List<LightBottomBarItem?>? = null,
 ) {
-    PickerFrame(title = "Date", onBack = onBack, scroll = false) {
+    PickerFrame(title = title, onBack = onBack, bottomBar = bottomBar, scroll = false) {
         Row(modifier = Modifier.fillMaxWidth().padding(bottom = 0.5f.gridUnitsAsDp())) {
             quickDates(today).forEach { (label, date) ->
                 LightText(

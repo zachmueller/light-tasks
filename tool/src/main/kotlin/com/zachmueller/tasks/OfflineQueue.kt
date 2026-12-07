@@ -11,8 +11,8 @@ import kotlinx.serialization.Serializable
  */
 
 /**
- * Something done on the phone that Todoist hasn't been told yet. Adds and completes always go
- * through this queue, online or not: online, the queue empties within a second or so.
+ * Something done on the phone that Todoist hasn't been told yet. Adds, reschedules and completes
+ * always go through this queue, online or not: online, the queue empties within a second or so.
  */
 @Serializable
 sealed class PendingAction {
@@ -41,6 +41,21 @@ sealed class PendingAction {
         val progress: AddProgress? = null,
     ) : PendingAction() {
         override val sendable get() = failure == null
+    }
+
+    /**
+     * A new due date ([due]; null = no date) worked out from [task], the snapshot it was
+     * rescheduled from (see [rescheduledDue]). Shown at its new date straight away.
+     */
+    @Serializable
+    @SerialName("reschedule")
+    data class Reschedule(
+        override val id: String,
+        val task: TodoistTask,
+        val due: TodoistDue?,
+        override val createdAtMillis: Long,
+    ) : PendingAction() {
+        override val sendable get() = true
     }
 
     /** A completion; [task] is the snapshot it was completed from. */
@@ -78,7 +93,7 @@ fun classifySendFailure(error: Throwable): SendFailure = when {
 data class FlushResult(
     /** Sent and accepted (including completes of tasks that no longer exist). */
     val sent: List<PendingAction>,
-    /** Turned down for good: failed adds are kept and marked, completes are dropped. */
+    /** Turned down for good: failed adds are kept and marked, reschedules and completes are dropped. */
     val rejected: List<PendingAction>,
     /** Why it stopped early, with sendable actions left: [SendFailure.Transient] or [SendFailure.TokenRejected]. */
     val stoppedBy: SendFailure? = null,

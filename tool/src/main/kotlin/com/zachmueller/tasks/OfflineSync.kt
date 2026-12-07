@@ -85,7 +85,8 @@ object OfflineSync {
                         val created = store.current().any { it is PendingAction.Add && it.id == action.id && it.progress != null }
                         store.setAddFailure(action.id, rejectionMessage(error, created))
                     }
-                    is PendingAction.Complete -> store.remove(action.id)
+                    // the next fetch shows the task where Todoist has it
+                    is PendingAction.Reschedule, is PendingAction.Complete -> store.remove(action.id)
                 }
             },
         ).also { result ->
@@ -98,6 +99,8 @@ object OfflineSync {
             is PendingAction.Add -> sendAdd(action, ApiAddTaskOps(api, token), ZoneId.systemDefault()) { progress ->
                 store.setAddProgress(action.id, progress)
             }
+            // the action id is the command's uuid: Todoist skips a retry of one that went through
+            is PendingAction.Reschedule -> api.rescheduleTask(token, action.task.id, action.due, commandId = action.id)
             // a task deleted (or already closed for good) elsewhere is as done as it gets
             is PendingAction.Complete -> api.completeTask(token, action.task.id, requestId = action.id)
                 .recoverCatching { if (it is TodoistHttpException && it.status == 404) Unit else throw it }

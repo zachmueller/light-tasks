@@ -19,6 +19,10 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Thin wrapper over the Todoist REST API v1. Uses the bundled Ktor + OkHttp
@@ -157,6 +161,28 @@ class TodoistApi {
         ) { bearerAuth(token) }
         throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
         Lookups.from(response.body<SyncResponse>())
+    }
+
+    /**
+     * Reschedule a task to [due] (null = no date) with a Sync `item_update` (see Reschedule.kt
+     * for why not the REST update). [commandId] is the command's `uuid`: Todoist won't apply a
+     * command with a uuid it has already applied, so a retry after a lost response is safe.
+     */
+    suspend fun rescheduleTask(token: String, taskId: String, due: TodoistDue?, commandId: String): Result<Unit> = runCatching {
+        val commands = buildJsonArray {
+            addJsonObject {
+                put("type", "item_update")
+                put("uuid", commandId)
+                put("args", rescheduleArgs(taskId, due))
+            }
+        }
+        val response = client.submitForm(
+            url = "$BASE_URL/sync",
+            formParameters = parameters { append("commands", commands.toString()) },
+        ) { bearerAuth(token) }
+        val body = response.bodyAsText()
+        throwIfUnsuccessful(response.status, body)
+        syncCommandError(json.parseToJsonElement(body).jsonObject, commandId)?.let { throw it }
     }
 
     /**

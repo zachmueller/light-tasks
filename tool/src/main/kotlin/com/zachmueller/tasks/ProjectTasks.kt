@@ -42,6 +42,8 @@ fun buildProjectSections(
     today: LocalDate,
     zone: ZoneId = ZoneId.systemDefault(),
 ): List<ProjectSection> {
+    // queued reschedules show their new date straight away
+    val tasks = withPendingReschedules(tasks, pending, zone)
     val completing = pending.filterIsInstance<PendingAction.Complete>().map { it.task.id }.toSet()
     val knownSections = sections.map { it.id }.toSet()
     val bySection = tasks.groupBy { it.sectionId?.takeIf { id -> id in knownSections } }

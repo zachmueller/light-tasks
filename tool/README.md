@@ -12,13 +12,57 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    due date (time, repeat), assignee, labels and description on a form. Todoist still reads
    the title with quick add ("Buy milk tomorrow 5pm"); picks win. Works offline (see below).
 3. **Task detail**: tap a task to see its due date (and repeat pattern), priority, project,
-   labels, description and comments, with a **COMPLETE** button that closes it in Todoist.
-   Works offline (comments as of the task's last visit).
+   labels, description and comments, with **Reschedule** (calendar) and **Complete** (LightOS's triangle confirm icon)
+   in the bottom bar. Works offline (comments as of the task's last visit).
 4. **Projects** from the folder on the right of the bottom bar: every active project, then all
    of a project's tasks, dated or not, grouped by section (see below).
 
-Out of scope for v1: editing tasks. Undated tasks don't show on Upcoming; they're in their
+Out of scope for v1: editing tasks (beyond rescheduling). Undated tasks don't show on Upcoming; they're in their
 project (Projects).
+
+## Rescheduling (built 2026-12-07)
+
+Goal: Todoist's Reschedule on the phone, mainly for a reminder that fires at a bad moment.
+
+### Behavior
+
+- **Where**: a **calendar** icon on every task's detail screen. A task pinned by a reminder shows
+  **Snooze / Reschedule / Dismiss / Complete** (alarm / calendar / × / confirm triangle). Other tasks show
+  **Reschedule / Complete** (calendar on the left, confirm triangle on the right; it replaces the old
+  COMPLETE text). A completion waiting to sync still shows only UNDO.
+- **Picker**: the add form's calendar, titled "Reschedule", opened on the task's month with its
+  current day selected. Today / Tomorrow / Next week sit above the month grid. One tap on a day
+  reschedules and closes the task. **NO DATE** in the bottom bar clears the date (not shown for a
+  task with no date). Back returns to the task.
+- **Time of day is kept**, as in Todoist: a 5:00 PM task moved to Friday is due Friday at 5:00 PM.
+  All-day stays all-day; a task with no date gets an all-day date.
+- **Recurring tasks**: only this occurrence moves, and the task keeps repeating. NO DATE removes
+  the date and so the repeat, as in Todoist.
+- **Reminders**: rescheduling a pinned task drops its pin. Once Todoist has the new date,
+  *relative* reminders follow it on the next sync and fire again at the new time. *Absolute*
+  reminders keep their own time (Todoist doesn't move them either).
+- **Offline**: queued like a completion. The task shows at its new date straight away (in Upcoming
+  and Projects), and the title counts it under "· N to sync". A reschedule Todoist refuses (e.g.
+  the task was deleted) is dropped, and the task shows where Todoist has it on the next fetch.
+
+### How it's built
+
+- `Reschedule.kt` (pure, unit-tested): `rescheduledDue()` moves the due date and keeps the time,
+  repeat phrase, timezone and language. A fixed-timezone time (`…Z`) keeps its local time in
+  the task's `due.timezone`, so 5:00 PM stays 5:00 PM across a daylight-saving change.
+  `withPendingReschedules()` shows queued reschedules ahead of the sync.
+- **Sent as a Sync `item_update`**, not the REST update: `due` carries the new `date` plus, for
+  a recurring task, its existing `string` (and `is_recurring`, `timezone`, `lang`). REST
+  `due_date` would replace the repeat. This is what Doist's own `reschedule-tasks` tool does
+  (github.com/Doist/todoist-ai). A one-off's phrase is left out, or Todoist would re-read
+  "tomorrow" instead of taking the date.
+- The queued action's id is the command's `uuid`. Todoist won't apply a uuid it has already
+  applied, so a retry after a lost response can't move the task twice.
+- `PendingAction.Reschedule` stores the new due worked out on the phone, plus the task snapshot.
+  A per-command error in `sync_status` is sorted by its `http_code` like any other response (429
+  and 5xx retried, other 4xx refused).
+- **Calendar icon** (`CalendarIcon.kt`): a Compose vector, since LightIcons has none, drawn like
+  the folder icon.
 
 ## Links and comments (built 2026-12-07)
 
@@ -228,11 +272,12 @@ The phone has no Todoist app, so this tool is the only way they reach it.
   - The task also still appears in its usual section below.
   - One row per task, however many of its reminders have fired.
 - **Clearing a pin**: only by action. Opening a pinned task shows
-  **SNOOZE / DISMISS / COMPLETE**, as alarm / × / check icons because three words don't fit
-  the bar (unpinned tasks keep the COMPLETE text button).
+  **SNOOZE / RESCHEDULE / DISMISS / COMPLETE**, as alarm / calendar / × / confirm-triangle icons because
+  the words don't fit the bar.
   - **Complete** closes the task in Todoist and drops the pin.
   - **Dismiss** drops the pin (phone only; Todoist is unchanged).
   - **Snooze** drops the pin and re-fires (buzz + open + pin) later.
+  - **Reschedule** moves the task in Todoist and drops the pin (see Rescheduling).
   - A pin also goes when the task is completed or deleted elsewhere (noticed on the next sync).
 - **Snooze length**, a setting:
   - **Ask each time** (default): choose 15 min / 1 hour / tomorrow 9:00 AM.
@@ -314,7 +359,8 @@ later LightOS. When it is, add the request back:
 | `TodoistUpcoming.kt` | Pure, Android-free grouping/sorting and due/priority formatting (unit-tested). |
 | `ProjectsScreen.kt` / `ProjectTasks.kt` / `FolderIcon.kt` | Projects: the project list and a project's tasks; pure grouping (unit-tested); the bottom-bar folder. |
 | `TodoistText.kt` | Pure: markdown links → readable text + ↗, and comments for the detail screen (unit-tested). |
-| `TaskDetailScreen.kt` | Task detail (fetches its comments): COMPLETE (queued), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
+| `TaskDetailScreen.kt` | Task detail (fetches its comments): RESCHEDULE and COMPLETE (queued), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
+| `Reschedule.kt` / `CalendarIcon.kt` | Pure: the moved due date and the Sync `item_update` (unit-tested); the calendar icon. |
 | `PendingAddScreen.kt` | A queued add from NOT SYNCED: REMOVE, plus RETRY if Todoist refused it. |
 | `OfflineQueue.kt` / `OfflineSync.kt` | The offline queue: pure logic, then DataStore, the flush lock and the background `flush-queue` job. |
 | `SettingsScreen.kt` | Snooze, sync interval, Todoist token. |
@@ -342,6 +388,8 @@ Behavior worth knowing:
   up to 200, default 50), paginated like the others.
 - **Lookups**: `POST /sync` with `sync_token=*` and `resource_types` (see Adding tasks).
 - **Complete**: `POST /tasks/{id}/close` (recurring tasks move to their next date).
+- **Reschedule**: `POST /sync` with one `item_update` command (see Rescheduling). Errors come
+  back per command in `sync_status` (`error`, `error_code`, `http_code`), with HTTP 200 overall.
 - Both send `X-Request-Id: <queued action id>` (see Working offline).
 - **Reminders**: `GET /reminders`, paginated (verified 2026-12-07: 20 on this account).
   Single task: `GET /tasks/{id}` (404 when deleted, `checked` when completed).
@@ -378,7 +426,9 @@ lookups ordering, the form's picker rules, due fields and repeat phrases, the ca
 section order, unsectioned first, empty sections dropped, manual order, sub-task nesting, short
 due labels and the title. And links and comments: link text + ↗, bare URLs untouched, urls with
 parentheses, image and empty links, comment order, deleted/empty comments dropped, attachment
-names, posted dates and which tasks' comments the cache keeps.
+names, posted dates and which tasks' comments the cache keeps. And rescheduling: kept times
+(floating, fixed and across daylight saving), repeat phrases sent only for recurring tasks, NO
+DATE, per-command errors, and queued reschedules shown at their new date.
 
 ## History
 
