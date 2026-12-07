@@ -59,7 +59,7 @@ data class TasksUiState(
     val pinnedTaskIds: Set<String> = emptySet(),
     /** The last try to reach Todoist failed for lack of a connection (or the phone reports none). */
     val offline: Boolean = false,
-    /** Queued adds, reschedules and completes still to send (rejected adds excluded). */
+    /** Queued adds, edits, reschedules and completes still to send (rejected adds excluded). */
     val toSync: Int = 0,
 )
 
@@ -150,14 +150,15 @@ class TasksViewModel(
             queue.actions.collect { latest ->
                 // whoever sent them (this screen's flush or the background job, which may get
                 // there first): a sent completion leaves the list now, not after the next fetch,
-                // so the row never shows un-struck in between; a sent reschedule keeps its date
+                // so the row never shows un-struck in between; a sent reschedule or edit sticks
                 val left = completingIds(pending) - completingIds(latest)
                 val sent = left - undone
                 undone -= left
                 val latestIds = latest.map { it.id }.toSet()
-                val rescheduled = pending.filterIsInstance<PendingAction.Reschedule>().filter { it.id !in latestIds }
+                // reschedules and edits that left the queue keep showing until the next fetch has them
+                val changed = pending.filter { it.changesTask && it.id !in latestIds }
                 if (sent.isNotEmpty()) tasks = tasks?.filterNot { it.id in sent }
-                if (rescheduled.isNotEmpty()) tasks = tasks?.let { withPendingReschedules(it, rescheduled, zone()) }
+                if (changed.isNotEmpty()) tasks = tasks?.let { withPendingChanges(it, changed, zone()) }
                 pending = latest
                 _uiState.update { state -> state.copy(toSync = latest.count { action -> action.sendable }) }
                 render()
@@ -291,6 +292,19 @@ class TasksViewModel(
                 TaskDetailResult.Dismissed -> store.removePin(task.id)
                 is TaskDetailResult.Snoozed -> snooze(task, result.untilMillis)
             }
+        }
+    }
+
+    /**
+     * The Edit task form's changes to [task]: queued (shown at once), and sent now if Todoist is
+     * reachable. A new due date drops a pin, as Reschedule does; other changes keep it.
+     */
+    fun onTaskEdited(task: TodoistTask, edit: TaskEdit) {
+        if (edit.isEmpty) return
+        viewModelScope.launch {
+            queue.add(PendingAction.Edit(id = newId(), task = task, edit = edit, createdAtMillis = clock()))
+            if (edit.due != null) store.removePin(task.id)
+            syncQueue()
         }
     }
 
@@ -483,8 +497,8 @@ class TasksViewModel(
         if (_uiState.value.mode is TasksMode.TokenInput) return
         val zone = zone()
         val today = today()
-        // queued reschedules show at their new date straight away
-        val shown = withPendingReschedules(list, pending, zone, addMissingUntil = today.plusDays(UPCOMING_DAYS))
+        // queued reschedules and edits show straight away
+        val shown = withPendingChanges(list, pending, zone, addMissingUntil = today.plusDays(UPCOMING_DAYS))
         val reminderSection = buildReminderSection(pins, shown.associateBy { it.id }, today, zone)
         val sections = markPendingCompletions(
             listOfNotNull(reminderSection, buildNotSyncedSection(pending)) + buildUpcomingSections(shown, today, zone),

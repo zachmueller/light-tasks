@@ -93,26 +93,39 @@ fun syncCommandError(response: JsonObject, uuid: String): Throwable? {
 }
 
 /**
- * [tasks] as they'll be once the queued reschedules sync: oldest first, so the latest wins. A
- * task rescheduled to no date leaves Upcoming. [addMissingUntil]: a rescheduled task not in
- * [tasks] (say, an undated one moved from Projects) is added when its new date is no later than
- * this; null never adds.
+ * [tasks] as they'll be once the queued reschedules and edits sync: applied oldest first, so the
+ * latest wins. A task rescheduled to no date leaves Upcoming. [addMissingUntil]: a changed task
+ * not in [tasks] (say, an undated one moved from Projects) is added when its new date is no later
+ * than this; null never adds.
  */
-fun withPendingReschedules(
+fun withPendingChanges(
     tasks: List<TodoistTask>,
     pending: List<PendingAction>,
     zone: ZoneId,
     addMissingUntil: LocalDate? = null,
 ): List<TodoistTask> {
-    val reschedules = pending.filterIsInstance<PendingAction.Reschedule>().sortedBy { it.createdAtMillis }
-    if (reschedules.isEmpty()) return tasks
-    val latest = reschedules.associateBy { it.task.id }
-    val moved = tasks.map { task -> latest[task.id]?.let { task.copy(due = it.due) } ?: task }
-    val present = tasks.map { it.id }.toSet()
-    val added = if (addMissingUntil == null) emptyList() else latest.values.filter { action ->
-        val date = action.due?.let { parseDueDate(it.date, zone)?.first } ?: return@filter false
-        action.task.id !in present && date <= addMissingUntil
-    }.map { it.task.copy(due = it.due) }
+    val changes = pending.filter { it is PendingAction.Reschedule || it is PendingAction.Edit }.sortedBy { it.createdAtMillis }
+    if (changes.isEmpty()) return tasks
+    val byId = tasks.associateBy { it.id }
+    val changed = LinkedHashMap<String, TodoistTask>()
+    changes.forEach { action ->
+        when (action) {
+            is PendingAction.Reschedule -> {
+                val base = changed[action.task.id] ?: byId[action.task.id] ?: action.task
+                changed[base.id] = base.copy(due = action.due)
+            }
+            is PendingAction.Edit -> {
+                val base = changed[action.task.id] ?: byId[action.task.id] ?: action.task
+                changed[base.id] = base.withEdit(action.edit)
+            }
+            else -> Unit
+        }
+    }
+    val moved = tasks.map { changed[it.id] ?: it }
+    val added = if (addMissingUntil == null) emptyList() else changed.values.filter { task ->
+        val date = task.dueDay(zone) ?: return@filter false
+        task.id !in byId && date <= addMissingUntil
+    }
     return moved + added
 }
 

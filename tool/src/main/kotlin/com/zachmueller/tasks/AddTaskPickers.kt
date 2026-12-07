@@ -105,9 +105,15 @@ private fun EmptyNote(text: String) {
 }
 
 @Composable
-internal fun ProjectPicker(lookups: Lookups, selected: String?, onChoose: (String?) -> Unit, onBack: () -> Unit) {
+internal fun ProjectPicker(
+    lookups: Lookups,
+    selected: String?,
+    onChoose: (String?) -> Unit,
+    onBack: () -> Unit,
+    allowNotSet: Boolean = true,
+) {
     PickerFrame(title = "Project", onBack = onBack) {
-        ChoiceRow(NOT_SET, selected == null, { onChoose(null) })
+        if (allowNotSet) ChoiceRow(NOT_SET, selected == null, { onChoose(null) })
         val projects = lookups.orderedProjects()
         projects.forEach { (project, depth) ->
             ChoiceRow(project.name, project.id == selected, { onChoose(project.id) }, depth)
@@ -145,7 +151,7 @@ internal fun DuePicker(
     ) {
         FormRow("Date", due?.let { formatDayWithYear(it.localDate, today) } ?: NOT_SET, onDate)
         FormRow("Time", due?.localTime?.let(::formatTime) ?: "All day", onTime)
-        FormRow("Repeat", repeatLabel(due?.repeat ?: Repeat.Never, due?.localDate ?: today), onRepeat)
+        FormRow("Repeat", repeatLabel(due?.repeat ?: Repeat.Never, due?.localDate ?: today, due?.existingRepeat), onRepeat)
     }
 }
 
@@ -303,9 +309,28 @@ private fun WheelItem(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun RepeatPicker(date: LocalDate, selected: Repeat, onChoose: (Repeat) -> Unit, onBack: () -> Unit) {
+internal fun RepeatPicker(
+    date: LocalDate,
+    selected: Repeat,
+    onChoose: (Repeat) -> Unit,
+    onBack: () -> Unit,
+    /** An edited repeating task's own pattern, offered first so it can be kept (or picked again). */
+    existing: String? = null,
+) {
     PickerFrame(title = "Repeat", onBack = onBack) {
-        Repeat.entries.forEach { ChoiceRow(repeatLabel(it, date), it == selected, { onChoose(it) }) }
+        if (existing != null) {
+            ChoiceRow(repeatLabel(Repeat.Existing, date, existing), selected == Repeat.Existing, { onChoose(Repeat.Existing) })
+        }
+        Repeat.presets.forEach { ChoiceRow(repeatLabel(it, date), it == selected, { onChoose(it) }) }
+    }
+}
+
+/** P1 (urgent) to P4 (normal); "Not set" first when adding, so the title (or P4) decides. */
+@Composable
+internal fun PriorityPicker(selected: Int?, allowNotSet: Boolean, onChoose: (Int?) -> Unit, onBack: () -> Unit) {
+    PickerFrame(title = "Priority", onBack = onBack) {
+        if (allowNotSet) ChoiceRow(NOT_SET, selected == null, { onChoose(null) })
+        PRIORITY_CHOICES.forEach { (label, value) -> ChoiceRow(label, value == selected, { onChoose(value) }) }
     }
 }
 

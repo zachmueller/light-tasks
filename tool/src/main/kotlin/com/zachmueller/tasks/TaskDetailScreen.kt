@@ -69,6 +69,15 @@ sealed class TaskDetailResult {
 }
 
 /**
+ * How the detail screen closed: [result], for [task] as it is now (edits made on the screen
+ * included, so a later RESCHEDULE or COMPLETE works on the edited task).
+ */
+data class TaskDetailOutcome(val task: TodoistTask, val result: TaskDetailResult)
+
+/** Tell the home screen's view model about an edit: [TodoistTask] is the task before it. */
+typealias OnTaskEdited = (TodoistTask, TaskEdit) -> Unit
+
+/**
  * The task's comments: the copy saved on the last visit, then fetched afresh each time the screen
  * opens (Todoist can't say beforehand if there are any).
  */
@@ -85,6 +94,10 @@ sealed class CommentsState {
 }
 
 data class TaskDetailUiState(
+    /** The task as shown: as opened, then with each edit saved here applied. */
+    val task: TodoistTask,
+    /** Pinned by a fired reminder (SNOOZE / DISMISS); an edit to the due date unpins, as Reschedule does. */
+    val pinned: Boolean = false,
     val comments: CommentsState = CommentsState.Loading,
     /** Showing the snooze choices (snooze setting: ask each time). */
     val choosingSnooze: Boolean = false,
@@ -97,16 +110,33 @@ data class TaskDetailUiState(
 
 class TaskDetailViewModel(
     private val dataStore: DataStore<Preferences>,
-    private val taskId: String,
+    task: TodoistTask,
+    pinned: Boolean,
     private val api: TodoistApi = TodoistApi(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
-) : LightViewModel<TaskDetailResult>() {
+) : LightViewModel<TaskDetailOutcome>() {
+    private val taskId = task.id
     private val store = ReminderStore(dataStore)
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val _uiState = MutableStateFlow(TaskDetailUiState())
+    private val _uiState = MutableStateFlow(TaskDetailUiState(task = task, pinned = pinned))
     val uiState: StateFlow<TaskDetailUiState> = _uiState.asStateFlow()
+
+    /** The Edit task form's starting point: the task as shown now. */
+    fun editDraft(): TaskDraft = editDraftOf(_uiState.value.task, zone())
+
+    /**
+     * SAVE on the Edit task form, which started from [editDraft]: shows the changes here and
+     * returns them for the home screen to queue (null when nothing changed).
+     */
+    fun applyEdit(final: TaskDraft): Pair<TodoistTask, TaskEdit>? {
+        val before = _uiState.value.task
+        val edit = taskEditOf(before, editDraftOf(before, zone()), final, zone())
+        if (edit.isEmpty) return null
+        _uiState.update { it.copy(task = before.withEdit(edit), pinned = it.pinned && edit.due == null) }
+        return before to edit
+    }
 
     init {
         viewModelScope.launch { loadComments() }
@@ -217,28 +247,39 @@ class TaskDetailViewModel(
  * One task's details, with RESCHEDULE and COMPLETE (as calendar and check icons); a task titled
  * `* …` can't be completed, so it has no COMPLETE. A task pinned by
  * a fired reminder ([pinned]) also gets SNOOZE and DISMISS. A task completed here but not yet
- * synced ([completionPending]) gets only UNDO. Returns a [TaskDetailResult] to the home screen.
+ * synced ([completionPending]) gets only UNDO. The pencil (top right) opens the Edit task form;
+ * a saved edit goes to [onEdited] and shows here at once. Returns a [TaskDetailOutcome].
  */
 class TaskDetailScreen(
     sealedActivity: SealedLightActivity,
     private val task: TodoistTask,
+    /** Fallback for the Project line when [lookups] don't have the project (not synced yet). */
     private val projectName: String?,
     private val pinned: Boolean,
     private val completionPending: Boolean = false,
-) : LightScreen<TaskDetailResult, TaskDetailViewModel>(sealedActivity) {
+    private val lookups: Lookups = Lookups(),
+    private val onEdited: OnTaskEdited = { _, _ -> },
+) : LightScreen<TaskDetailOutcome, TaskDetailViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<TaskDetailViewModel>
         get() = TaskDetailViewModel::class.java
 
-    override fun createViewModel(): TaskDetailViewModel = TaskDetailViewModel(lightContext.dataStore, task.id)
+    override fun createViewModel(): TaskDetailViewModel = TaskDetailViewModel(lightContext.dataStore, task, pinned)
+
+    private fun openEdit() {
+        navigateTo({ EditTaskScreen(it, lookups, viewModel.editDraft()) }) { final ->
+            viewModel.applyEdit(final)?.let { (before, edit) -> onEdited(before, edit) }
+        }
+    }
 
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.uiState.collectAsState()
+        val task = state.task
 
         LaunchedEffect(state.result) {
-            state.result?.let { goBack(it) }
+            state.result?.let { goBack(TaskDetailOutcome(state.task, it)) }
         }
 
         LightTheme(colors = themeColors) {
@@ -255,6 +296,12 @@ class TaskDetailScreen(
                             contentDescription = "Back",
                         ),
                         center = LightTopBarCenter.Text("Task"),
+                        // a completion waiting to sync can only be undone
+                        rightButton = if (completionPending) null else LightBarButton.LightIcon(
+                            icon = LightIcons.PENCIL,
+                            onClick = ::openEdit,
+                            contentDescription = "Edit task",
+                        ),
                         modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
                     )
 
@@ -270,7 +317,13 @@ class TaskDetailScreen(
                             modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                         )
                         if (completionPending) DetailLine("Status", COMPLETION_PENDING_STATUS)
-                        detailLines(task, projectName, LocalDate.now()).forEach { (label, value) ->
+                        detailLines(
+                            task,
+                            lookups.project(task.projectId)?.name ?: projectName,
+                            LocalDate.now(),
+                            sectionName = lookups.section(task.sectionId)?.name,
+                            assigneeName = task.assigneeId?.let { assigneeValue(TaskDraft(assigneeId = it), lookups) },
+                        ).forEach { (label, value) ->
                             DetailLine(label, value)
                         }
                         if (task.description.isNotBlank()) {
@@ -284,7 +337,7 @@ class TaskDetailScreen(
                     }
 
                     LightBottomBar(
-                        items = detailActions(completionPending, pinned, isCompletable(task.content)).map { action ->
+                        items = detailActions(completionPending, state.pinned, isCompletable(task.content)).map { action ->
                             // icons throughout: the words don't fit the pinned bar on the LP3
                             when (action) {
                                 null -> null
@@ -360,8 +413,17 @@ internal fun detailActions(completionPending: Boolean, pinned: Boolean, completa
     }
 }
 
-/** The label/value lines under the title, skipping anything the task doesn't have. */
-internal fun detailLines(task: TodoistTask, projectName: String?, today: LocalDate): List<Pair<String, String>> =
+/**
+ * The label/value lines under the title, skipping anything the task doesn't have. [sectionName]
+ * goes after the project ("Personal / Health"); [assigneeName] only for an assigned task.
+ */
+internal fun detailLines(
+    task: TodoistTask,
+    projectName: String?,
+    today: LocalDate,
+    sectionName: String? = null,
+    assigneeName: String? = null,
+): List<Pair<String, String>> =
     buildList {
         task.due?.let { due ->
             formatDueDetail(due, today)?.let { add("Due" to it) }
@@ -369,7 +431,10 @@ internal fun detailLines(task: TodoistTask, projectName: String?, today: LocalDa
             if (due.isRecurring && !due.string.isNullOrBlank()) add("Repeats" to due.string)
         }
         priorityLabel(task.priority)?.let { add("Priority" to it) }
-        projectName?.takeIf { it.isNotBlank() }?.let { add("Project" to it) }
+        projectName?.takeIf { it.isNotBlank() }?.let { project ->
+            add("Project" to (sectionName?.takeIf { it.isNotBlank() }?.let { "$project / $it" } ?: project))
+        }
+        assigneeName?.let { add("Assignee" to it) }
         if (task.labels.isNotEmpty()) add("Labels" to task.labels.joinToString(", "))
     }
 

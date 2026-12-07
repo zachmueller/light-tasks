@@ -87,7 +87,7 @@ object OfflineSync {
                         store.setAddFailure(action.id, rejectionMessage(error, created))
                     }
                     // the next fetch shows the task where Todoist has it
-                    is PendingAction.Reschedule, is PendingAction.Complete -> store.remove(action.id)
+                    is PendingAction.Reschedule, is PendingAction.Edit, is PendingAction.Complete -> store.remove(action.id)
                 }
             },
         ).also { result ->
@@ -102,6 +102,8 @@ object OfflineSync {
             }
             // the action id is the command's uuid: Todoist skips a retry of one that went through
             is PendingAction.Reschedule -> api.rescheduleTask(token, action.task.id, action.due, commandId = action.id)
+            // each command's uuid comes from the action id, so a resend is skipped too
+            is PendingAction.Edit -> api.editTask(token, action.task.id, action.edit, actionId = action.id)
             // a task deleted (or already closed for good) elsewhere is as done as it gets
             is PendingAction.Complete -> api.completeTask(token, action.task.id, requestId = action.id)
                 .recoverCatching { if (it is TodoistHttpException && it.status == 404) Unit else throw it }

@@ -145,14 +145,14 @@ class RescheduleTest {
             reschedule("b", t1, "2026-12-12", at = 2),
             reschedule("a", t1, "2026-12-11", at = 1),
         )
-        val shown = withPendingReschedules(listOf(t1, task("t2", "2026-12-08")), pending, newYork)
+        val shown = withPendingChanges(listOf(t1, task("t2", "2026-12-08")), pending, newYork)
         assertEquals(listOf("2026-12-12", "2026-12-08"), shown.map { it.due?.date })
     }
 
     @Test
     fun `no date leaves the task undated`() {
         val t1 = task("t1", "2026-12-07")
-        val shown = withPendingReschedules(listOf(t1), listOf(reschedule("a", t1, null)), newYork)
+        val shown = withPendingChanges(listOf(t1), listOf(reschedule("a", t1, null)), newYork)
         assertNull(shown.single().due)
         // and so off Upcoming
         assertTrue(buildUpcomingSections(shown, LocalDate.of(2026, 12, 7), newYork).isEmpty())
@@ -161,11 +161,11 @@ class RescheduleTest {
     @Test
     fun `a task missing from the list is added only when its new date is in range`() {
         val undated = task("t9", null)
-        val soon = withPendingReschedules(emptyList(), listOf(reschedule("a", undated, "2026-12-11")), newYork, addMissingUntil = friday)
+        val soon = withPendingChanges(emptyList(), listOf(reschedule("a", undated, "2026-12-11")), newYork, addMissingUntil = friday)
         assertEquals(listOf("t9"), soon.map { it.id })
-        val later = withPendingReschedules(emptyList(), listOf(reschedule("a", undated, "2026-12-12")), newYork, addMissingUntil = friday)
+        val later = withPendingChanges(emptyList(), listOf(reschedule("a", undated, "2026-12-12")), newYork, addMissingUntil = friday)
         assertTrue(later.isEmpty())
-        val never = withPendingReschedules(emptyList(), listOf(reschedule("a", undated, "2026-12-11")), newYork)
+        val never = withPendingChanges(emptyList(), listOf(reschedule("a", undated, "2026-12-11")), newYork)
         assertTrue(never.isEmpty())
     }
 

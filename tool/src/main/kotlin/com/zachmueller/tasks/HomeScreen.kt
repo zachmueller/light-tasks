@@ -112,7 +112,7 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
                             navigateTo({ AddTaskScreen(it, state.lookups) }) { draft -> viewModel.submitDraft(draft) }
                         },
                         onOpenProjects = {
-                            navigateTo({ ProjectsScreen(it, state.lookups, viewModel::onDetailResult) })
+                            navigateTo({ ProjectsScreen(it, state.lookups, viewModel::onDetailResult, viewModel::onTaskEdited) })
                         },
                         onOpenSettings = {
                             navigateTo(::SettingsScreen) { result ->
@@ -130,9 +130,18 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
                                 val task = row.task
                                 val pinned = task.id in state.pinnedTaskIds
                                 navigateTo({
-                                    TaskDetailScreen(it, task, state.projectNames[task.projectId], pinned, row.completionPending)
-                                }) { result ->
-                                    viewModel.onDetailResult(task, result)
+                                    TaskDetailScreen(
+                                        it,
+                                        task,
+                                        state.projectNames[task.projectId],
+                                        pinned,
+                                        row.completionPending,
+                                        state.lookups,
+                                        viewModel::onTaskEdited,
+                                    )
+                                }) { outcome ->
+                                    // the task as the detail screen left it (edits included)
+                                    viewModel.onDetailResult(outcome.task, outcome.result)
                                 }
                             }
                         },

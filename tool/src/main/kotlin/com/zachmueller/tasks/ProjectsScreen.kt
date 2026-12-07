@@ -66,6 +66,7 @@ class ProjectsScreen(
     sealedActivity: SealedLightActivity,
     private val lookups: Lookups,
     private val onDetailResult: OnDetailResult,
+    private val onTaskEdited: OnTaskEdited,
 ) : SimpleLightScreen<Unit>(sealedActivity) {
 
     @Composable
@@ -104,7 +105,7 @@ class ProjectsScreen(
     }
 
     private fun openProject(project: TodoistProject) {
-        navigateTo({ ProjectTasksScreen(it, project, lookups.sectionsOf(project.id), onDetailResult) })
+        navigateTo({ ProjectTasksScreen(it, project, lookups, onDetailResult, onTaskEdited) })
     }
 }
 
@@ -157,14 +158,14 @@ class ProjectTasksViewModel(
             queue.actions.collect { latest ->
                 val left = completingIds(pending) - completingIds(latest)
                 val latestIds = latest.map { it.id }.toSet()
-                // reschedules that left the queue: keep their new date until the fetch confirms it
-                val rescheduled = pending.filterIsInstance<PendingAction.Reschedule>().filter { it.id !in latestIds }
+                // reschedules and edits that left the queue: keep them until the fetch confirms them
+                val rescheduled = pending.filter { it.changesTask && it.id !in latestIds }
                 pending = latest
                 // sent: gone from Todoist (or moved to its next date, which the fetch brings back)
                 val sent = left - undone
                 undone -= left
                 if (sent.isNotEmpty()) tasks = tasks?.filterNot { it.id in sent }
-                if (rescheduled.isNotEmpty()) tasks = tasks?.let { withPendingReschedules(it, rescheduled, zone()) }
+                if (rescheduled.isNotEmpty()) tasks = tasks?.let { withPendingChanges(it, rescheduled, zone()) }
                 render()
                 if (sent.isNotEmpty() || rescheduled.isNotEmpty()) fetch()
             }
@@ -236,7 +237,7 @@ class ProjectTasksViewModel(
 
     private fun render() {
         val list = tasks ?: return
-        _uiState.update { it.copy(sections = buildProjectSections(list, sections, pending, today(), zone())) }
+        _uiState.update { it.copy(sections = buildProjectSections(list, sections, pending, today(), zone(), projectId)) }
     }
 
     private fun completingIds(actions: List<PendingAction>): Set<String> =
@@ -277,9 +278,11 @@ class ProjectTasksViewModel(
 class ProjectTasksScreen(
     sealedActivity: SealedLightActivity,
     private val project: TodoistProject,
-    private val sections: List<TodoistSection>,
+    private val lookups: Lookups,
     private val onDetailResult: OnDetailResult,
+    private val onTaskEdited: OnTaskEdited,
 ) : LightScreen<Unit, ProjectTasksViewModel>(sealedActivity) {
+    private val sections: List<TodoistSection> = lookups.sectionsOf(project.id)
 
     override val viewModelClass: Class<ProjectTasksViewModel>
         get() = ProjectTasksViewModel::class.java
@@ -323,8 +326,8 @@ class ProjectTasksScreen(
     private fun openTask(row: ProjectRow, pinnedTaskIds: Set<String>) {
         val task = row.task
         navigateTo({
-            TaskDetailScreen(it, task, project.name, task.id in pinnedTaskIds, row.completionPending)
-        }) { result -> handle(task, result) }
+            TaskDetailScreen(it, task, project.name, task.id in pinnedTaskIds, row.completionPending, lookups, onTaskEdited)
+        }) { outcome -> handle(outcome.task, outcome.result) }
     }
 
     // this list notes UNDOs (a completion leaving the queue unsent); the home screen does the rest

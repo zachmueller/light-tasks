@@ -12,7 +12,7 @@ import kotlin.time.Duration.Companion.seconds
  */
 
 /**
- * Something done on the phone that Todoist hasn't been told yet. Adds, reschedules and completes
+ * Something done on the phone that Todoist hasn't been told yet. Adds, edits, reschedules and completes
  * always go through this queue, online or not: online, the queue empties within a second or so.
  */
 @Serializable
@@ -26,6 +26,9 @@ sealed class PendingAction {
 
     /** Not to be sent yet at [now], though [sendable]: a completion still in its undo window. */
     open fun heldAt(now: Long): Boolean = false
+
+    /** A reschedule or an edit: the task shows changed until a fetch has the change. */
+    val changesTask: Boolean get() = this is Reschedule || this is Edit
 
     /**
      * A quick add of [text] as typed (Todoist reads dates etc. out of it when it syncs), with the
@@ -57,6 +60,21 @@ sealed class PendingAction {
         override val id: String,
         val task: TodoistTask,
         val due: TodoistDue?,
+        override val createdAtMillis: Long,
+    ) : PendingAction() {
+        override val sendable get() = true
+    }
+
+    /**
+     * The Edit task form's changes ([edit]) to [task], the snapshot they were made on. Shown
+     * straight away (see [withEdit]); sent as one Sync request (see [editCommands]).
+     */
+    @Serializable
+    @SerialName("edit")
+    data class Edit(
+        override val id: String,
+        val task: TodoistTask,
+        val edit: TaskEdit,
         override val createdAtMillis: Long,
     ) : PendingAction() {
         override val sendable get() = true
@@ -113,7 +131,7 @@ fun classifySendFailure(error: Throwable): SendFailure = when {
 data class FlushResult(
     /** Sent and accepted (including completes of tasks that no longer exist). */
     val sent: List<PendingAction>,
-    /** Turned down for good: failed adds are kept and marked, reschedules and completes are dropped. */
+    /** Turned down for good: failed adds are kept and marked, edits, reschedules and completes are dropped. */
     val rejected: List<PendingAction>,
     /** Why it stopped early, with sendable actions left: [SendFailure.Transient] or [SendFailure.TokenRejected]. */
     val stoppedBy: SendFailure? = null,

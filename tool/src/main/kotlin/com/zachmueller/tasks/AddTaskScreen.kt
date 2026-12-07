@@ -48,26 +48,43 @@ sealed class Picker {
     data object Repeat : Picker()
     data object Assignee : Picker()
     data object Labels : Picker()
+    data object Priority : Picker()
 }
 
 data class AddTaskUiState(
     val draft: TaskDraft = TaskDraft(),
     /** Open pickers, the top one last. */
     val pickers: List<Picker> = emptyList(),
-    /** Set when the screen should close and add this. */
+    /** Set when the screen should close and add (or save) this. */
     val result: TaskDraft? = null,
+    /** Edit task only: showing "Discard changes?" (back was pressed with unsaved changes). */
+    val confirmingDiscard: Boolean = false,
+    /** Set when the screen should close with nothing to add or save. */
+    val closed: Boolean = false,
 )
 
 /**
- * The add form's state. Pure apart from [LightViewModel], so the picker rules (a project with
- * sections asks for one, a time or repeat needs a date, …) are unit-tested in AddTaskViewModelTest.
+ * The add form's state, and the Edit task form's when [initial] is set (the task's values, see
+ * [editDraftOf]). Pure apart from [LightViewModel], so the picker rules (a project with
+ * sections asks for one, a time or repeat needs a date, …) are unit-tested in NewTaskTest and
+ * EditTaskTest.
  */
 class AddTaskViewModel(
     val lookups: Lookups,
+    private val initial: TaskDraft? = null,
     private val today: () -> LocalDate = LocalDate::now,
 ) : LightViewModel<TaskDraft>() {
-    private val _uiState = MutableStateFlow(AddTaskUiState())
+    private val _uiState = MutableStateFlow(AddTaskUiState(draft = initial ?: TaskDraft()))
     val uiState: StateFlow<AddTaskUiState> = _uiState.asStateFlow()
+
+    /** Editing a task rather than adding one: no "Not set" project, SAVE, and a discard check. */
+    val editing: Boolean get() = initial != null
+
+    /** An edited task's own repeat phrase, offered above the presets (see [Repeat.Existing]). */
+    val existingRepeat: String? = initial?.due?.existingRepeat
+
+    /** Edit task: whether anything differs from the task as it was opened. */
+    fun hasChanges(): Boolean = initial != null && draftChanged(initial, _uiState.value.draft)
 
     /** The title editor opens by itself once, when the form first shows. */
     var titlePrompted = false
@@ -138,7 +155,10 @@ class AddTaskViewModel(
     fun openRepeat() = push(Picker.Repeat)
 
     fun chooseRepeat(repeat: Repeat) {
-        edit { d -> d.copy(due = dueOrToday(d).copy(repeat = repeat)) }
+        edit { d ->
+            val due = dueOrToday(d)
+            d.copy(due = if (repeat == Repeat.Existing) due.copy(repeat = repeat, existingRepeat = existingRepeat) else due.copy(repeat = repeat))
+        }
         pop()
     }
 
@@ -186,16 +206,49 @@ class AddTaskViewModel(
         }
     }
 
+    // priority
+
+    fun openPriority() = push(Picker.Priority)
+
+    /** Todoist's API value (4 = P1); null = not set (adding only). */
+    fun choosePriority(priority: Int?) {
+        edit { it.copy(priority = priority) }
+        pop()
+    }
+
     fun closePicker() = pop()
 
+    /** ADD, or SAVE: an edit with nothing changed just closes. */
     fun submit() {
         if (draft.title.isBlank()) return
+        if (editing && !hasChanges()) {
+            _uiState.update { it.copy(closed = true) }
+            return
+        }
         _uiState.update { it.copy(result = it.draft) }
     }
 
+    /** The form's back: an edit with unsaved changes asks first; anything else just closes. */
+    fun requestClose() {
+        if (hasChanges()) _uiState.update { it.copy(confirmingDiscard = true) } else _uiState.update { it.copy(closed = true) }
+    }
+
+    fun discardChanges() = _uiState.update { it.copy(confirmingDiscard = false, closed = true) }
+
+    fun keepEditing() = _uiState.update { it.copy(confirmingDiscard = false) }
+
+    // back closes "Discard changes?" (keep editing), then the top picker, then asks before
+    // dropping an edit's changes. The SDK asks this on the screen's own goBack too, so a close
+    // already decided on (ADD, SAVE, Discard) goes through.
     override fun onBackPressed(): Boolean {
-        if (_uiState.value.pickers.isEmpty()) return false
-        pop()
+        val state = _uiState.value
+        if (state.result != null || state.closed) return false
+        when {
+            state.confirmingDiscard -> keepEditing()
+            state.pickers.isNotEmpty() -> pop()
+            hasChanges() -> _uiState.update { it.copy(confirmingDiscard = true) }
+            else -> return false
+        }
         return true
     }
 }
@@ -229,141 +282,228 @@ class AddTaskScreen(
 
     override fun createViewModel() = AddTaskViewModel(lookups)
 
-    private fun editTitle(first: Boolean) {
-        editText(
-            title = "Task",
-            text = viewModel.uiState.value.draft.title,
-            singleLine = true,
-            submitLabel = if (first) "NEXT" else "SAVE",
-        ) { result ->
-            when {
-                result is LightTextEditResult.Submitted && result.text.isNotBlank() -> viewModel.setTitle(result.text)
-                // backing out of the first title, with nothing typed, cancels the add
-                first && viewModel.uiState.value.draft.title.isBlank() -> goBack()
-            }
-        }
-    }
-
-    private fun editDescription() {
-        editText(
-            title = "Description",
-            text = viewModel.uiState.value.draft.description,
-            submitLabel = "SAVE",
-        ) { result ->
-            if (result is LightTextEditResult.Submitted) viewModel.setDescription(result.text)
-        }
-    }
-
-    private fun newLabel() {
-        editText(title = "New label", text = "", singleLine = true, autoCapitalize = false, submitLabel = "ADD") { result ->
-            if (result is LightTextEditResult.Submitted) viewModel.addLabel(result.text)
-        }
-    }
-
     @Composable
     override fun Content() {
-        val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.uiState.collectAsState()
 
         LaunchedEffect(Unit) {
             if (!viewModel.titlePrompted) {
                 viewModel.titlePrompted = true
-                editTitle(first = true)
+                editFormTitle(viewModel, first = true)
             }
         }
-        LaunchedEffect(state.result) {
-            state.result?.let { goBack(it) }
+        LaunchedEffect(state.result, state.closed) {
+            state.result?.let { goBack(it) } ?: if (state.closed) goBack() else Unit
         }
 
-        LightTheme(colors = themeColors) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(LightThemeTokens.colors.background),
-            ) {
-                AddTaskForm(
-                    draft = state.draft,
-                    lookups = lookups,
-                    showAssignee = viewModel.assignees().isNotEmpty(),
-                    onBack = { goBack() },
-                    onTitle = { editTitle(first = false) },
-                    onDescription = ::editDescription,
-                    onAdd = viewModel::submit,
-                    viewModel = viewModel,
-                )
+        TaskFormContent(
+            heading = "New task",
+            submitLabel = "ADD",
+            state = state,
+            viewModel = viewModel,
+            lookups = lookups,
+            onBack = { goBack() },
+            onTitle = { editFormTitle(viewModel, first = false) },
+            onDescription = { editFormDescription(viewModel) },
+            onNewLabel = { newFormLabel(viewModel) },
+        )
+    }
+}
 
-                when (val picker = state.pickers.lastOrNull()) {
-                    null -> Unit
-                    Picker.Project -> ProjectPicker(lookups, state.draft.projectId, viewModel::chooseProject, viewModel::closePicker)
-                    is Picker.Section -> SectionPicker(
-                        lookups.sectionsOf(picker.projectId),
-                        state.draft.sectionId,
-                        viewModel::chooseSection,
-                        viewModel::closePicker,
-                    )
-                    Picker.Due -> DuePicker(
-                        due = state.draft.due,
-                        today = LocalDate.now(),
-                        onDate = viewModel::openDate,
-                        onTime = viewModel::openTime,
-                        onRepeat = viewModel::openRepeat,
-                        onClear = viewModel::clearDue,
-                        onDone = viewModel::closePicker,
-                    )
-                    is Picker.Date -> DatePicker(
-                        month = picker.month,
-                        selected = state.draft.due?.localDate,
-                        today = LocalDate.now(),
-                        onChoose = viewModel::chooseDate,
-                        onChangeMonth = viewModel::changeMonth,
-                        onBack = viewModel::closePicker,
-                    )
-                    Picker.Time -> TimePicker(
-                        initial = state.draft.due?.localTime,
-                        onSet = viewModel::chooseTime,
-                        onBack = viewModel::closePicker,
-                    )
-                    Picker.Repeat -> RepeatPicker(
-                        date = state.draft.due?.localDate ?: LocalDate.now(),
-                        selected = state.draft.due?.repeat ?: Repeat.Never,
-                        onChoose = viewModel::chooseRepeat,
-                        onBack = viewModel::closePicker,
-                    )
-                    Picker.Assignee -> AssigneePicker(
-                        assignees = viewModel.assignees(),
-                        meId = lookups.user?.id,
-                        selected = state.draft.assigneeId,
-                        onChoose = viewModel::chooseAssignee,
-                        onBack = viewModel::closePicker,
-                    )
-                    Picker.Labels -> LabelsPicker(
-                        choices = viewModel.labelChoices(),
-                        checked = state.draft.labels.toSet(),
-                        onToggle = viewModel::toggleLabel,
-                        onNew = ::newLabel,
-                        onDone = viewModel::closePicker,
-                    )
-                }
+/**
+ * Edit a task: the add form's rows, filled in from the task ([initial], see [editDraftOf]), with
+ * SAVE. Back with unsaved changes asks "Discard changes?". Returns the final [TaskDraft] only when
+ * something changed; the detail screen works out what (see [taskEditOf]).
+ */
+class EditTaskScreen(
+    sealedActivity: SealedLightActivity,
+    private val lookups: Lookups,
+    private val initial: TaskDraft,
+) : LightScreen<TaskDraft, AddTaskViewModel>(sealedActivity) {
+
+    override val viewModelClass: Class<AddTaskViewModel>
+        get() = AddTaskViewModel::class.java
+
+    override fun createViewModel() = AddTaskViewModel(lookups, initial)
+
+    @Composable
+    override fun Content() {
+        val state by viewModel.uiState.collectAsState()
+
+        LaunchedEffect(state.result, state.closed) {
+            state.result?.let { goBack(it) } ?: if (state.closed) goBack() else Unit
+        }
+
+        TaskFormContent(
+            heading = "Edit task",
+            submitLabel = "SAVE",
+            state = state,
+            viewModel = viewModel,
+            lookups = lookups,
+            onBack = viewModel::requestClose,
+            onTitle = { editFormTitle(viewModel, first = false) },
+            onDescription = { editFormDescription(viewModel) },
+            onNewLabel = { newFormLabel(viewModel) },
+        )
+    }
+}
+
+/** The title editor. [first]: the add form's opening prompt (NEXT), where backing out with nothing typed cancels. */
+private fun LightScreen<TaskDraft, AddTaskViewModel>.editFormTitle(viewModel: AddTaskViewModel, first: Boolean) {
+    editText(
+        title = "Task",
+        text = viewModel.uiState.value.draft.title,
+        singleLine = true,
+        submitLabel = if (first) "NEXT" else "SAVE",
+    ) { result ->
+        when {
+            result is LightTextEditResult.Submitted && result.text.isNotBlank() -> viewModel.setTitle(result.text)
+            // backing out of the first title, with nothing typed, cancels the add
+            first && viewModel.uiState.value.draft.title.isBlank() -> goBack()
+        }
+    }
+}
+
+private fun LightScreen<TaskDraft, AddTaskViewModel>.editFormDescription(viewModel: AddTaskViewModel) {
+    editText(
+        title = "Description",
+        text = viewModel.uiState.value.draft.description,
+        submitLabel = "SAVE",
+    ) { result ->
+        if (result is LightTextEditResult.Submitted) viewModel.setDescription(result.text)
+    }
+}
+
+private fun LightScreen<TaskDraft, AddTaskViewModel>.newFormLabel(viewModel: AddTaskViewModel) {
+    editText(title = "New label", text = "", singleLine = true, autoCapitalize = false, submitLabel = "ADD") { result ->
+        if (result is LightTextEditResult.Submitted) viewModel.addLabel(result.text)
+    }
+}
+
+/** The form, with the open picker (or "Discard changes?") drawn over it. Shared by New task and Edit task. */
+@Composable
+private fun TaskFormContent(
+    heading: String,
+    submitLabel: String,
+    state: AddTaskUiState,
+    viewModel: AddTaskViewModel,
+    lookups: Lookups,
+    onBack: () -> Unit,
+    onTitle: () -> Unit,
+    onDescription: () -> Unit,
+    onNewLabel: () -> Unit,
+) {
+    val themeColors by LightThemeController.colors.collectAsState()
+    LightTheme(colors = themeColors) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(LightThemeTokens.colors.background),
+        ) {
+            TaskForm(
+                heading = heading,
+                submitLabel = submitLabel,
+                draft = state.draft,
+                lookups = lookups,
+                showAssignee = viewModel.assignees().isNotEmpty(),
+                onBack = onBack,
+                onTitle = onTitle,
+                onDescription = onDescription,
+                onSubmit = viewModel::submit,
+                viewModel = viewModel,
+            )
+
+            when (val picker = state.pickers.lastOrNull()) {
+                null -> Unit
+                Picker.Project -> ProjectPicker(
+                    lookups,
+                    state.draft.projectId,
+                    viewModel::chooseProject,
+                    viewModel::closePicker,
+                    // a task is always in some project
+                    allowNotSet = !viewModel.editing,
+                )
+                is Picker.Section -> SectionPicker(
+                    lookups.sectionsOf(picker.projectId),
+                    state.draft.sectionId,
+                    viewModel::chooseSection,
+                    viewModel::closePicker,
+                )
+                Picker.Due -> DuePicker(
+                    due = state.draft.due,
+                    today = LocalDate.now(),
+                    onDate = viewModel::openDate,
+                    onTime = viewModel::openTime,
+                    onRepeat = viewModel::openRepeat,
+                    onClear = viewModel::clearDue,
+                    onDone = viewModel::closePicker,
+                )
+                is Picker.Date -> DatePicker(
+                    month = picker.month,
+                    selected = state.draft.due?.localDate,
+                    today = LocalDate.now(),
+                    onChoose = viewModel::chooseDate,
+                    onChangeMonth = viewModel::changeMonth,
+                    onBack = viewModel::closePicker,
+                )
+                Picker.Time -> TimePicker(
+                    initial = state.draft.due?.localTime,
+                    onSet = viewModel::chooseTime,
+                    onBack = viewModel::closePicker,
+                )
+                Picker.Repeat -> RepeatPicker(
+                    date = state.draft.due?.localDate ?: LocalDate.now(),
+                    selected = state.draft.due?.repeat ?: Repeat.Never,
+                    existing = viewModel.existingRepeat,
+                    onChoose = viewModel::chooseRepeat,
+                    onBack = viewModel::closePicker,
+                )
+                Picker.Assignee -> AssigneePicker(
+                    assignees = viewModel.assignees(),
+                    meId = lookups.user?.id,
+                    selected = state.draft.assigneeId,
+                    onChoose = viewModel::chooseAssignee,
+                    onBack = viewModel::closePicker,
+                )
+                Picker.Labels -> LabelsPicker(
+                    choices = viewModel.labelChoices(),
+                    checked = state.draft.labels.toSet(),
+                    onToggle = viewModel::toggleLabel,
+                    onNew = onNewLabel,
+                    onDone = viewModel::closePicker,
+                )
+                Picker.Priority -> PriorityPicker(
+                    selected = state.draft.priority,
+                    allowNotSet = !viewModel.editing,
+                    onChoose = viewModel::choosePriority,
+                    onBack = viewModel::closePicker,
+                )
+            }
+
+            if (state.confirmingDiscard) {
+                DiscardChanges(onDiscard = viewModel::discardChanges, onKeepEditing = viewModel::keepEditing)
             }
         }
     }
 }
 
 @Composable
-private fun AddTaskForm(
+private fun TaskForm(
+    heading: String,
+    submitLabel: String,
     draft: TaskDraft,
     lookups: Lookups,
     showAssignee: Boolean,
     onBack: () -> Unit,
     onTitle: () -> Unit,
     onDescription: () -> Unit,
-    onAdd: () -> Unit,
+    onSubmit: () -> Unit,
     viewModel: AddTaskViewModel,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LightTopBar(
             leftButton = LightBarButton.LightIcon(icon = LightIcons.BACK, onClick = onBack, contentDescription = "Cancel"),
-            center = LightTopBarCenter.Text("New task"),
+            center = LightTopBarCenter.Text(heading),
             modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
         )
         LightScrollView(
@@ -372,22 +512,52 @@ private fun AddTaskForm(
                 .fillMaxWidth()
                 .padding(horizontal = 1f.gridUnitsAsDp()),
         ) {
-            FormRow("Title", draft.title.ifBlank { "Tap to type" }, onTitle)
+            // links read as text here; the editor gets the title as typed
+            FormRow("Title", readableText(draft.title).ifBlank { "Tap to type" }, onTitle)
             FormRow("Project", projectValue(draft, lookups), viewModel::openProject)
             FormRow("Due", draft.due?.let { formatDueChoice(it, LocalDate.now()) } ?: NOT_SET, viewModel::openDue)
+            FormRow("Priority", draft.priority?.let(::priorityName) ?: NOT_SET, viewModel::openPriority)
             if (showAssignee) FormRow("Assignee", assigneeValue(draft, lookups), viewModel::openAssignee)
             FormRow("Labels", draft.labels.joinToString(", ").ifEmpty { "None" }, viewModel::openLabels)
-            FormRow("Description", draft.description.ifBlank { "None" }, onDescription, maxLines = 2)
+            FormRow("Description", readableText(draft.description).ifBlank { "None" }, onDescription, maxLines = 2)
         }
         LightBottomBar(
             items = listOf(
                 null,
-                LightBarButton.Text(text = "ADD", enabled = draft.title.isNotBlank(), onClick = onAdd),
+                LightBarButton.Text(text = submitLabel, enabled = draft.title.isNotBlank(), onClick = onSubmit),
                 null,
             ),
         )
     }
 }
+
+/** Over the Edit task form when back is pressed with unsaved changes; back keeps editing. */
+@Composable
+private fun DiscardChanges(onDiscard: () -> Unit, onKeepEditing: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LightThemeTokens.colors.background),
+    ) {
+        LightTopBar(
+            leftButton = LightBarButton.LightIcon(icon = LightIcons.BACK, onClick = onKeepEditing, contentDescription = "Keep editing"),
+            center = LightTopBarCenter.Text(DISCARD_TITLE),
+            modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
+        )
+        listOf("Discard" to onDiscard, "Keep editing" to onKeepEditing).forEach { (label, onClick) ->
+            LightText(
+                text = label,
+                variant = LightTextVariant.Heading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lightClickable(onClick = onClick)
+                    .padding(horizontal = 1f.gridUnitsAsDp(), vertical = 0.75f.gridUnitsAsDp()),
+            )
+        }
+    }
+}
+
+internal const val DISCARD_TITLE = "Discard changes?"
 
 @Composable
 internal fun FormRow(label: String, value: String, onClick: () -> Unit, maxLines: Int = 1) {
@@ -406,6 +576,7 @@ internal fun FormRow(label: String, value: String, onClick: () -> Unit, maxLines
 internal fun draftLines(draft: TaskDraft, lookups: Lookups, today: LocalDate): List<Pair<String, String>> = buildList {
     if (draft.projectId != null) add("Project" to projectValue(draft, lookups))
     draft.due?.let { add("Due" to formatDueChoice(it, today)) }
+    draft.priority?.let { add("Priority" to priorityName(it)) }
     if (draft.assigneeId != null) add("Assignee" to assigneeValue(draft, lookups))
     if (draft.labels.isNotEmpty()) add("Labels" to draft.labels.joinToString(", "))
     if (draft.description.isNotBlank()) add("Description" to draft.description)

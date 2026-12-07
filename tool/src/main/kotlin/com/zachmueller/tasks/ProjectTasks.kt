@@ -41,9 +41,12 @@ fun buildProjectSections(
     pending: List<PendingAction>,
     today: LocalDate,
     zone: ZoneId = ZoneId.systemDefault(),
+    /** This project: a task an edit moves elsewhere leaves the list straight away. */
+    projectId: String? = null,
 ): List<ProjectSection> {
-    // queued reschedules show their new date straight away
-    val tasks = withPendingReschedules(tasks, pending, zone)
+    // queued reschedules and edits show straight away
+    val tasks = withPendingChanges(tasks, pending, zone)
+        .filter { projectId == null || it.projectId == null || it.projectId == projectId }
     val completing = pending.filterIsInstance<PendingAction.Complete>().map { it.task.id }.toSet()
     val knownSections = sections.map { it.id }.toSet()
     val bySection = tasks.groupBy { it.sectionId?.takeIf { id -> id in knownSections } }

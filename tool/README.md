@@ -10,16 +10,79 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    (compact lowercase time, then a colon); the detail screen and add form keep "5:00 PM".
    Tasks without a due date aren't shown.
 2. **Add a task** from the **+** in the bottom bar: type the title, then pick project/section,
-   due date (time, repeat), assignee, labels and description on a form. Todoist still reads
+   due date (time, repeat), priority, assignee, labels and description on a form. Todoist still reads
    the title with quick add ("Buy milk tomorrow 5pm"); picks win. Works offline (see below).
 3. **Task detail**: tap a task to see its due date (and repeat pattern), priority, project,
    labels, description and comments, with **Reschedule** (calendar) and **Complete** (LightOS's triangle confirm icon)
-   in the bottom bar (no Complete for a `* ` task, see below). Works offline (comments as of the task's last visit).
+   in the bottom bar (no Complete for a `* ` task, see below), and a **pencil** (top right) to edit
+   everything the add form sets (see Editing tasks). Works offline (comments as of the task's last visit).
 4. **Projects** from the folder on the right of the bottom bar: every active project, then all
    of a project's tasks, dated or not, grouped by section (see below).
 
-Out of scope for v1: editing tasks (beyond rescheduling). Undated tasks don't show on Upcoming; they're in their
-project (Projects).
+Undated tasks don't show on Upcoming; they're in their project (Projects).
+
+## Editing tasks (built 2026-12-07)
+
+Goal: move tasks around and change their details from the phone, with the same pickers as adding.
+
+### Behavior
+
+- **Where**: a **pencil** at the top right of every task's detail screen (from Upcoming, REMINDERS
+  or a project). Not on a completion waiting to sync (that has only UNDO).
+- **Edit task** form: the New task form's rows, filled in with the task's values: **Title**,
+  **Project** (and section), **Due** (date, time, repeat), **Priority**, **Assignee** (shared
+  projects only), **Labels**, **Description**. The pickers are the add form's. Project has no
+  "Not set" (a task is always in a project) and Priority none either (P1–P4).
+- **Title** is saved as typed. Unlike adding, nothing in it is read as a date, #project or
+  @label (Todoist's update doesn't parse). Removing a leading `* ` makes the task completable again.
+- **SAVE** returns to the task's details, showing the new values at once. Only what changed is
+  sent. SAVE with nothing changed just closes.
+- **Back** (the top bar's arrow) with unsaved changes asks **Discard changes?** (**Discard** /
+  **Keep editing**). With no changes it just closes; in a picker it closes the picker.
+  - Known limit: Android's *system* back (a gesture, or `adb shell input keyevent 4`) skips this
+    and closes the form, unsaved changes and all. SDK 0.4.2 pops the screen without asking the
+    view model, and tools can't use Compose's `BackHandler` (a blocked import). The same was
+    already true of the New task form's pickers and the detail screen's calendar.
+- **Repeating tasks** keep their own pattern: the Repeat picker lists it first (e.g. "every other
+  tue", selected), then the presets.
+  - With the pattern kept, a new date or time moves only this occurrence, exactly as Reschedule
+    does. The pattern itself (including any time in it, "every mon at 5pm") is unchanged.
+  - Picking a preset replaces the pattern, starting on the picked date.
+  - **Never** ends the repeat and keeps the date. CLEAR on Due removes the date (and the repeat).
+- **Times** are shown and picked in the phone's timezone. A task with a fixed timezone keeps
+  it; others get a floating time (the same clock time anywhere, Todoist's default).
+- **Reminders**: changing the due date of a pinned task drops its pin, as Reschedule does. Other
+  edits keep it.
+- **Offline**: queued like everything else. The task shows edited straight away (Upcoming, Projects,
+  its details), and the title counts it under "· N to sync". A task moved to another project
+  leaves the project it was listed in. An edit Todoist refuses is dropped, and the task shows as
+  Todoist has it on the next fetch.
+- **Priority** is on the New task form too: "Not set" first (the title, e.g. "p1", or P4
+  decides), then P1–P4. A pick wins over the title.
+- The detail screen now shows the section after the project ("Personal / Health") and, for an
+  assigned task, its **Assignee**.
+
+### How it's built
+
+- `EditTask.kt` (pure, unit-tested): `editDraftOf()` fills the form from the task;
+  `taskEditOf()` works out a `TaskEdit` of only the changed fields; `withEdit()` shows it;
+  `editCommands()` builds the Sync commands.
+- **Sent as one Sync request**, oldest first like the rest of the queue: a `label_add` per new label
+  (a refusal is ignored: the label most likely exists already), then `item_move` (`section_id`,
+  else `project_id`), then one `item_update` (`content`, `description`, `priority`, `labels`,
+  `responsible_uid`, `due`). Each command's uuid comes from the queued action's id and the step, so a
+  resend after a lost response is skipped by Todoist.
+- **Due**: a kept repeat sends the same `due` object as Reschedule (the date plus the existing
+  `string`). A preset repeat, or ending a repeat, sends only an English `string` for Todoist to read
+  ("every tue at 17:00 starting on Dec 8 2026", "Dec 8 2026"), so the old pattern can't survive.
+  Otherwise the exact `date`. No date sends `due: null`.
+- `PendingAction.Edit` holds the `TaskEdit` and the task snapshot. `withPendingChanges()` (was
+  `withPendingReschedules`) applies queued reschedules and edits in order.
+- `TodoistTask` now reads `responsible_uid` (the assignee). Detail results come back as a
+  `TaskDetailOutcome` carrying the task as the screen left it, so a later Reschedule or Complete
+  works on the edited task.
+- **UI**: `EditTaskScreen` shares `AddTaskScreen.kt`'s form and `AddTaskViewModel` (given the
+  starting draft), plus `PriorityPicker` in `AddTaskPickers.kt` and `LightIcons.PENCIL`.
 
 ## Uncompletable tasks (built 2026-12-07)
 
@@ -28,8 +91,7 @@ Goal: honour Todoist's rule that a task whose title starts with `* ` can't be co
 ### Behavior
 
 - **Rule**: the title starts with exactly `* ` (asterisk, space). `*bold*`, a leading space or a
-  lone `*` don't count. The only way back is to remove the prefix in Todoist; Tasks can't edit
-  titles.
+  lone `*` don't count. Removing the prefix (in Todoist, or with Edit task) makes it completable again.
 - **Titles hide the prefix** wherever a task's title shows: Upcoming (REMINDERS too), project
   lists, the detail screen and reminder alerts. `* Errands` reads "Errands".
 - **Markers** at the far left of every task row (Upcoming, REMINDERS, project lists) and in front
@@ -405,7 +467,8 @@ later LightOS. When it is, add the request back:
 | File | Role |
 | --- | --- |
 | `HomeScreen.kt` | Compose UI. Opens text entry with `editText` (the phone's keyboard app) when the view model asks. |
-| `AddTaskScreen.kt` / `AddTaskPickers.kt` | The add form and its pickers (project/section, due date/time/repeat, assignee, labels). |
+| `AddTaskScreen.kt` / `AddTaskPickers.kt` | The New task and Edit task forms and their pickers (project/section, due date/time/repeat, priority, assignee, labels). |
+| `EditTask.kt` | Pure: the Edit task form's starting draft, what changed, how it shows, and its Sync commands (unit-tested). |
 | `NewTask.kt` | Pure: the draft, due fields and repeat phrases, calendar/time helpers, the multi-step send (unit-tested). |
 | `Lookups.kt` | Pure: projects/sections/labels/collaborators from `/sync`, ordered for the pickers (unit-tested). |
 | `TasksViewModel.kt` | State machine: token prompt → loading → Upcoming; cache-first; each refresh sends the queue, then fetches. |
@@ -415,7 +478,7 @@ later LightOS. When it is, add the request back:
 | `ProjectsScreen.kt` / `ProjectTasks.kt` / `FolderIcon.kt` | Projects: the project list and a project's tasks; pure grouping (unit-tested); the bottom-bar folder. |
 | `TodoistText.kt` | Pure: markdown links → readable text + ↗, task titles (`* ` hidden) and ○ / ⊘ markers, and comments for the detail screen (unit-tested). |
 | `TaskListRow.kt` | A task row in Upcoming or a project: the ○ / ● / ⊘ mark as its own button, then the text. |
-| `TaskDetailScreen.kt` | Task detail (fetches its comments): RESCHEDULE and COMPLETE (queued; none for a `* ` task), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
+| `TaskDetailScreen.kt` | Task detail (fetches its comments): the pencil (Edit task), RESCHEDULE and COMPLETE (queued; none for a `* ` task), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
 | `Reschedule.kt` / `CalendarIcon.kt` | Pure: the moved due date and the Sync `item_update` (unit-tested); the calendar icon. |
 | `PendingAddScreen.kt` | A queued add from NOT SYNCED: REMOVE, plus RETRY if Todoist refused it. |
 | `OfflineQueue.kt` / `OfflineSync.kt` | The offline queue: pure logic, then DataStore, the flush lock and the background `flush-queue` job. |
@@ -446,7 +509,8 @@ Behavior worth knowing:
   up to 200, default 50), paginated like the others.
 - **Lookups**: `POST /sync` with `sync_token=*` and `resource_types` (see Adding tasks).
 - **Complete**: `POST /tasks/{id}/close` (recurring tasks move to their next date).
-- **Reschedule**: `POST /sync` with one `item_update` command (see Rescheduling). Errors come
+- **Reschedule**: `POST /sync` with one `item_update` command (see Rescheduling).
+- **Edit**: `POST /sync` with `label_add` / `item_move` / `item_update` commands (see Editing tasks). Errors come
   back per command in `sync_status` (`error`, `error_code`, `http_code`), with HTTP 200 overall.
 - Both send `X-Request-Id: <queued action id>` (see Working offline).
 - **Reminders**: `GET /reminders`, paginated (verified 2026-12-07: 20 on this account).
@@ -522,7 +586,11 @@ And uncompletable tasks: which titles count as `* `, the hidden prefix (with lin
 markers, and the detail bar with and without COMPLETE (pinned, unpinned, completion queued).
 And completing from the list: ○ / ● / ⊘ and what tapping each does, the undo-window hold (held
 completions skipped by a flush, then sent), the background job's wait, and the hold surviving a
-restart while older queues still load.
+restart while older queues still load. And editing: the form's starting values (kept repeats,
+fixed times in the phone's zone), only changed fields sent, due dates (kept time, floating vs fixed,
+kept repeat, preset repeat, ending a repeat, no date), the edited task shown at once and in order
+with reschedules, a moved task leaving its project, the Sync commands (order, stable uuids, nulls),
+refused labels ignored, and the form's back / Discard / SAVE rules. Plus priority on the add form.
 
 ## History
 

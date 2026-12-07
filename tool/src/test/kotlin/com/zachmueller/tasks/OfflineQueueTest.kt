@@ -30,7 +30,7 @@ class OfflineQueueTest {
                 onRejected = { action, error ->
                     actions = when (action) {
                         is PendingAction.Add -> actions.map { if (it.id == action.id) action.copy(failure = rejectionMessage(error)) else it }
-                        is PendingAction.Reschedule, is PendingAction.Complete -> actions.filterNot { it.id == action.id }
+                        is PendingAction.Reschedule, is PendingAction.Edit, is PendingAction.Complete -> actions.filterNot { it.id == action.id }
                     }
                 },
             )

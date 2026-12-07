@@ -35,11 +35,13 @@ data class TaskDraft(
     val labels: List<String> = emptyList(),
     /** Labels typed with "New label…" that Todoist doesn't have yet: created before the task gets them. */
     val newLabels: List<String> = emptyList(),
+    /** Todoist's API scale (4 = P1 … 1 = P4); null = not picked (the title or P4 decides). */
+    val priority: Int? = null,
 ) {
     /** Anything beyond the title, i.e. more than a plain quick add. */
     val hasPicks: Boolean
         get() = description.isNotBlank() || projectId != null || sectionId != null || due != null ||
-            assigneeId != null || labels.isNotEmpty()
+            assigneeId != null || labels.isNotEmpty() || priority != null
 
     /** The move that applies the picked project/section, or null if neither was picked. */
     fun moveRequest(): MoveTaskRequest? = when {
@@ -55,20 +57,35 @@ data class TaskDraft(
             description = description.trim().takeIf { it.isNotEmpty() },
             labels = if (labels.isEmpty()) null else (parsedLabels + labels).distinctBy { it.lowercase(Locale.US) },
             assigneeId = assigneeId?.let(::assigneeIdJson),
+            priority = priority,
         )
     }
 }
 
-/** How a due date repeats; only the presets the form offers (anything else is set in Todoist). */
+/**
+ * How a due date repeats: the presets the form offers, or [Existing], an edited task's own
+ * pattern as Todoist has it ([DueChoice.existingRepeat], e.g. "every other tue"), kept as it is.
+ */
 @Serializable
-enum class Repeat { Never, Daily, Weekdays, Weekly, Monthly, Yearly }
+enum class Repeat {
+    Never, Daily, Weekdays, Weekly, Monthly, Yearly, Existing;
 
-/** A picked due date: [date] is `yyyy-MM-dd`, [time] is `HH:mm` (null = all day). */
+    companion object {
+        /** What the Repeat picker always offers (an edited task's own pattern goes above these). */
+        val presets = entries - Existing
+    }
+}
+
+/**
+ * A picked due date: [date] is `yyyy-MM-dd`, [time] is `HH:mm` (null = all day). [existingRepeat]
+ * is an edited task's repeat phrase, used when [repeat] is [Repeat.Existing].
+ */
 @Serializable
 data class DueChoice(
     val date: String,
     val time: String? = null,
     val repeat: Repeat = Repeat.Never,
+    val existingRepeat: String? = null,
 ) {
     val localDate: LocalDate get() = LocalDate.parse(date)
     val localTime: LocalTime? get() = time?.let(LocalTime::parse)
@@ -82,7 +99,8 @@ data class DueChoice(
     fun toRequest(zone: ZoneId): UpdateTaskRequest {
         val day = localDate
         val at = localTime
-        if (repeat == Repeat.Never) {
+        // an add never has Existing (it's only for edits); taken as Never just in case
+        val phrase = repeatPhrase() ?: run {
             return if (at == null) {
                 UpdateTaskRequest(dueDate = date)
             } else {
@@ -90,17 +108,31 @@ data class DueChoice(
                 UpdateTaskRequest(dueDatetime = utc.format(UTC_DATETIME) + "Z")
             }
         }
+        return UpdateTaskRequest(dueString = phrase, dueLang = "en")
+    }
+
+    /**
+     * A preset repeat as an English phrase, laid out as Todoist's help recommends: the pattern,
+     * then the time, then the start date ("every mon at 17:00 starting on Dec 14 2026"). Null for
+     * [Repeat.Never] and [Repeat.Existing].
+     */
+    fun repeatPhrase(): String? {
+        val day = localDate
         val pattern = when (repeat) {
             Repeat.Daily -> "every day"
             Repeat.Weekdays -> "every workday"
             Repeat.Weekly -> "every " + day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.US).lowercase(Locale.US)
             Repeat.Monthly -> "every " + ordinal(day.dayOfMonth)
             Repeat.Yearly -> "every " + day.format(MONTH_DAY)
-            Repeat.Never -> error("handled above")
+            Repeat.Never, Repeat.Existing -> return null
         }
-        val time = at?.let { " at " + it.format(HOUR_MINUTE) }.orEmpty()
-        return UpdateTaskRequest(dueString = "$pattern$time starting on ${day.format(START_DATE)}", dueLang = "en")
+        val time = localTime?.let { " at " + it.format(HOUR_MINUTE) }.orEmpty()
+        return "$pattern$time starting on ${day.format(START_DATE)}"
     }
+
+    /** A one-off date as an English phrase ("Dec 14 2026 at 17:00"), to end a repeat. */
+    fun oneOffPhrase(): String =
+        localDate.format(START_DATE) + localTime?.let { " at " + it.format(HOUR_MINUTE) }.orEmpty()
 }
 
 /** The Due row's value: "Today, 5:00 PM · Every week on Monday". */
@@ -108,15 +140,16 @@ fun formatDueChoice(due: DueChoice, today: LocalDate): String {
     val day = due.localDate
     val dayText = formatDayWithYear(day, today)
     val withTime = due.localTime?.let { "$dayText, ${formatTime(it)}" } ?: dayText
-    return if (due.repeat == Repeat.Never) withTime else "$withTime · ${repeatLabel(due.repeat, day)}"
+    return if (due.repeat == Repeat.Never) withTime else "$withTime · ${repeatLabel(due.repeat, day, due.existingRepeat)}"
 }
 
 /** "Today", "Tomorrow", "Fri, Jul 10", with the year added when it isn't this year's. */
 internal fun formatDayWithYear(date: LocalDate, today: LocalDate): String =
     formatDayHeader(date, today) + if (date.year != today.year && date !in today..today.plusDays(1)) ", ${date.year}" else ""
 
-/** A repeat preset as the picker shows it for a series starting on [date]. */
-fun repeatLabel(repeat: Repeat, date: LocalDate): String = when (repeat) {
+/** A repeat as the picker shows it for a series starting on [date]; [existing] is the task's own phrase. */
+fun repeatLabel(repeat: Repeat, date: LocalDate, existing: String? = null): String = when (repeat) {
+    Repeat.Existing -> existing?.takeIf { it.isNotBlank() } ?: EXISTING_REPEAT_FALLBACK
     Repeat.Never -> "Never"
     Repeat.Daily -> "Every day"
     Repeat.Weekdays -> "Every weekday"
@@ -124,6 +157,15 @@ fun repeatLabel(repeat: Repeat, date: LocalDate): String = when (repeat) {
     Repeat.Monthly -> "Every month on the " + ordinal(date.dayOfMonth)
     Repeat.Yearly -> "Every year on " + date.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
 }
+
+/** An edited task's repeat with no phrase to show (Todoist always sends one; just in case). */
+internal const val EXISTING_REPEAT_FALLBACK = "As set in Todoist"
+
+/** The priority picker's choices, P1 first, as (label, Todoist's API value). */
+val PRIORITY_CHOICES: List<Pair<String, Int>> = listOf("P1" to 4, "P2" to 3, "P3" to 2, "P4" to 1)
+
+/** "P1" … "P4" for Todoist's API value (4 = P1). */
+fun priorityName(apiPriority: Int): String = "P${5 - apiPriority.coerceIn(1, 4)}"
 
 /** The quick choices above the calendar: today, tomorrow, and next Monday (Todoist's "next week"). */
 fun quickDates(today: LocalDate): List<Pair<String, LocalDate>> = listOf(

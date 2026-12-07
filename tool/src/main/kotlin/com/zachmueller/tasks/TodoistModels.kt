@@ -37,6 +37,8 @@ data class TodoistTask(
     /** Todoist's API scale: 1 = normal … 4 = urgent (shown as "P1" in the apps). */
     val priority: Int = 1,
     val due: TodoistDue? = null,
+    /** Who the task is assigned to (shared projects only); null = unassigned. */
+    @SerialName("responsible_uid") val assigneeId: String? = null,
     /** True once completed; only seen when fetching a single task by id. */
     val checked: Boolean = false,
 )
@@ -202,6 +204,8 @@ data class UpdateTaskRequest(
     val labels: List<String>? = null,
     /** A number when the user id is numeric, as Todoist documents it (see [assigneeIdJson]). */
     @SerialName("assignee_id") val assigneeId: JsonPrimitive? = null,
+    /** Todoist's API scale: 4 = P1 (urgent) … 1 = P4 (normal). */
+    val priority: Int? = null,
     @SerialName("due_string") val dueString: String? = null,
     @SerialName("due_date") val dueDate: String? = null,
     @SerialName("due_datetime") val dueDatetime: String? = null,

@@ -186,6 +186,24 @@ class TodoistApi {
     }
 
     /**
+     * Apply the Edit task form's [edit] with one Sync request (see [editCommands]): new labels,
+     * the move, then the update. Commands carry uuids derived from [actionId], so a resend after a
+     * lost response is skipped. Fails with the first refused command (a refused new label is
+     * ignored: it most likely exists already).
+     */
+    suspend fun editTask(token: String, taskId: String, edit: TaskEdit, actionId: String): Result<Unit> = runCatching {
+        val commands = editCommands(taskId, edit, actionId)
+        if (commands.isEmpty()) return@runCatching
+        val response = client.submitForm(
+            url = "$BASE_URL/sync",
+            formParameters = parameters { append("commands", commandsJson(commands).toString()) },
+        ) { bearerAuth(token) }
+        val body = response.bodyAsText()
+        throwIfUnsuccessful(response.status, body)
+        editCommandsError(json.parseToJsonElement(body).jsonObject, commands)?.let { throw it }
+    }
+
+    /**
      * Complete ("close") a task. For a recurring task Todoist moves it to its next
      * occurrence instead of completing it for good. [requestId]: see [quickAdd].
      */
