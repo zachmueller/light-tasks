@@ -582,11 +582,64 @@ debuggable build's `run-as`) no longer shows the token. What it doesn't:
 The tool doesn't use Tool Manager or backups, so none of this leaves the phone, and the token
 only goes to `api.todoist.com` over HTTPS as a bearer header. HTTP logging is off.
 
+## Roadmap: sign in without an API token (researched 2026-12-07, not built)
+
+Today the user finds a ~40-character API token in Todoist's settings and types it on the
+phone. Todoist's OAuth would replace that with a normal "sign in to Todoist" page (Google and
+Apple sign-in included), but it can't finish on the phone alone: Todoist only redirects to
+HTTPS URLs (no custom schemes, localhost for testing only), it has no device-code flow, and
+LightOS has no browser.
+
+**Possible design.** Run a small relay so the sign-in can happen on another device:
+
+1. Self-host [`lightphone/light-oauth-relay`](https://github.com/lightphone/light-oauth-relay)
+   (MIT, a Cloudflare Worker) in its RELAY mode. Light's own relay host is for SDK development
+   only ("please don't use it for your own projects").
+2. Identify the tool to Todoist with an **OAuth Client ID Metadata Document**: a small JSON file
+   at an HTTPS URL that *is* the client id, with `redirect_uris: ["https://<worker>/callback"]`
+   and `token_endpoint_auth_method: "none"`. This makes the tool a public client using PKCE, so
+   no client secret ships in the APK. The Worker can serve the file. (Apps registered in the
+   App Management Console use a client secret, which a public repo can't keep.)
+3. On the phone, a "Sign in" screen opens the relay's websocket and shows a QR code of the
+   `https://app.todoist.com/oauth/authorize?...` URL (with `scope=data:read_write,data:delete`,
+   `state`, `code_challenge`). The URL is too long to type, so the QR code is needed. zxing is in
+   the SDK's version catalog but no SDK module uses it, so the tool would add `zxing-core` itself
+   (check the plugin allowlist).
+4. The user scans it with their everyday phone or computer and approves. Todoist redirects to the
+   Worker, the Worker passes the one-time code down the websocket, and the phone exchanges it
+   (with the PKCE verifier) at `https://api.todoist.com/oauth/access_token`. The Worker never
+   sees a token, and the code is useless without the verifier.
+
+**What changes in the tool.**
+
+- `TokenStore` keeps an access token (1 hour), a refresh token and the expiry, instead of one
+  token that never expires.
+- Refresh tokens rotate, and reusing a used one more than 60 s later revokes all of the user's
+  tokens. The background sync and the app must therefore refresh under one lock (the pattern in
+  the SDK's `StoredOAuthTokenProvider`).
+- A 401 refreshes once before falling back to sign-in.
+- Signing out deletes the stored tokens. Users can also remove the app in Todoist → Settings →
+  Integrations.
+- Keep "Use an API token instead" as a fallback in case the relay is down.
+- Existing users sign in again: `migrate_personal_token` needs a client secret.
+
+**Why the SDK doesn't cover it yet.** The SDK's OAuth code (`OAuthTunnelClient`,
+`OAuthJobDataTree`) lives in `:sdk:server`, which tools can't use. The Tool Manager protocol's
+`JobStartResponse` has a `redirectUrl`, but the tool-side `LightToolManagerJobBridge` always
+leaves it empty. Ask Light whether tool OAuth is planned, and whether they mind tools depending
+on a developer-run relay.
+
+**Unverified.** Whether a metadata-document client receives refresh tokens. The docs' example
+lists the `refresh_token` grant, but a quick test against a throwaway Worker would settle it.
+
+Sources: [Todoist authorization docs](https://developer.todoist.com/api/v1/authorization.md),
+`sdk/server/.../toolmanager/OAuthTunnelClient.kt` in [light-sdk](https://github.com/lightphone/light-sdk).
+
 ## Setup
 
 1. Get a Todoist API token: Todoist → Settings → Integrations → Developer.
 2. Install on the phone. On LightOS 592 the working path is the Tool Manager's
-   `uploadTool` task (see [`docs/sideloading`](../docs/sideloading/README.md)), then launch
+   `uploadTool` task (see Light's [sideloading guide](https://github.com/lightphone/light-sdk/tree/main/docs/sideloading); the dev signing key's fingerprint for Tool Manager → Developer Keys is [`sdk/keys/light_debug_signing_key.txt`](../sdk/keys/light_debug_signing_key.txt)), then launch
    with adb, because sideloaded tools don't show up in the LightOS tool list:
 
    ```bash
