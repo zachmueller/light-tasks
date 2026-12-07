@@ -51,8 +51,16 @@ server reads only `gradle.properties`, `tool/lighttool.toml`, `tool/build.gradle
 `sdkVersion` in [`gradle.properties`](gradle.properties).
 
 This repository started as a fork of `lightphone/light-sdk`. The SDK's other modules, examples,
-docs and build infrastructure were removed. To update the SDK, merge from upstream, then
-`git rm` any removed paths that come back as conflicts.
+docs and build infrastructure were removed. To update the SDK, merge a release tag from the
+`upstream` remote, clear the conflicts on removed files, then delete any new upstream-only files
+that the merge brought in:
+
+```bash
+git remote add upstream https://github.com/lightphone/light-sdk.git   # once per clone
+git fetch upstream --tags
+git merge v0.5.0                                                       # the new release tag
+git status --porcelain | grep '^DU' | cut -c4- | xargs git rm          # removed files upstream changed
+```
 
 ## License
 
