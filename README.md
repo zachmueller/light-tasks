@@ -33,8 +33,24 @@ key.
 ./gradlew :tool:assembleDebug  # debug APK, signed with the SDK's dev key
 ```
 
-To install on a phone over Wi-Fi, use the Tool Manager upload task (`./gradlew :tool:uploadTool`)
-described in [tool/README.md](tool/README.md#setup).
+### On a Light Phone III over USB
+
+With the phone plugged in (USB debugging allowed, "always allow" ticked):
+
+```bash
+scripts/lp3.py deploy   # open Tool Manager, pair, build + upload, launch, verify
+```
+
+`deploy` drives the phone itself: it wakes the screen, opens Settings → Developer →
+Tool Manager if that isn't already up, reads the pairing code from the view
+hierarchy, exchanges it for the upload key, runs `:tool:uploadTool` over the USB
+tether, then launches the tool and waits for `Acquired service token` in its log.
+Screenshot, UI dump and logcat land in `build/lp3/<time>-deploy/`.
+
+Other commands for inspecting and driving the phone: `status`, `screen`, `logs`,
+`tap`, `key`, `type`, `swipe`, `wait-text` (`scripts/lp3.py -h`). Needs LightOS 610+,
+developer mode, "External Tools: all tools", and the debug key uploaded to Tool
+Manager. The `uploadTool` task itself is described in [tool/README.md](tool/README.md#setup).
 
 ## Documentation
 

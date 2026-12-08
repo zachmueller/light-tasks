@@ -45,7 +45,8 @@ bin/
 .DS_Store
 
 ### Clanker ###
-.claude/
+.claude/*
+!.claude/skills/
 
 ### Python (builder/) ###
 __pycache__/
