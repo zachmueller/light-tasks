@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.edit
 import com.thelightphone.sdk.LightJob
 import com.thelightphone.sdk.LightJobHandler
 import com.thelightphone.sdk.LightJobResult
+import com.thelightphone.sdk.SealedLightContext
 import kotlinx.serialization.json.Json
 import java.time.ZoneId
 import kotlin.time.Duration.Companion.days
@@ -43,14 +44,21 @@ class ReminderSync(
             .map { it.taskId }.distinct().take(MAX_EXTRA_TASK_FETCHES)
             .forEach { id -> api.getTask(token, id).getOrNull()?.let { tasksById[id] = it } }
 
-        val planned = planReminderAlerts(reminders, tasksById, now, store.firedAlertIds(), zone)
+        // the automatic reminder isn't in the reminder list; if its setting can't be fetched, the last one is used
+        val (autoMinutes, myUserId) = api.getUser(token).getOrNull()
+            ?.let { user -> (user.autoReminder?.takeIf { it >= 0 } to user.id).also { store.setAutoReminder(it.first, it.second) } }
+            ?: store.autoReminder()
+            ?: (null to "")
+        val all = withAutoReminders(reminders, tasksById.values, autoMinutes, myUserId)
+
+        val planned = planReminderAlerts(all, tasksById, now, store.firedAlertIds(), zone)
         val changes = reconcileAlerts(planned, store.scheduledIds(), now)
         store.unschedule(changes.toCancel)
         // a late one (< 3 h) goes in at its past time: the next check rings it
         store.schedule(changes.toSchedule.map { it.alert.alertId })
         // snapshots for every planned alert, plus whatever pending snoozes already rely on
         store.putAlertTasks(planned.map { it.task }, replace = false)
-        Log.d(TAG, "reminders=${reminders.size} planned=${planned.size} scheduled+=${changes.toSchedule.size} cancelled=${changes.toCancel.size}")
+        Log.d(TAG, "reminders=${reminders.size} auto=${all.size - reminders.size} (${autoMinutes ?: "off"} min) planned=${planned.size} scheduled+=${changes.toSchedule.size} cancelled=${changes.toCancel.size}")
 
         prunePins(token, tasksById)
     }
@@ -81,8 +89,31 @@ class ReminderSync(
 const val SYNC_JOB_KEY = "sync-reminders"
 
 /**
- * The periodic background sync ("Sync every"): send the offline queue, refresh the Upcoming
- * cache, re-plan reminders, and ring any that are due (a late one found by this sync rings now).
+ * Fetch Upcoming, cache it, and re-plan reminders against it (from a background job). Returns the
+ * tasks and when they were fetched, or null if Todoist couldn't be reached.
+ */
+internal suspend fun fetchAndPlanReminders(
+    ctx: SealedLightContext,
+    api: TodoistApi,
+    token: String,
+    store: ReminderStore,
+): Pair<List<TodoistTask>, Long>? {
+    val fetchedAt = System.currentTimeMillis()
+    val tasks = api.getUpcomingTasks(token).getOrNull() ?: return null
+    runCatching {
+        ctx.dataStore.edit {
+            it[TodoistPreferences.TASKS_JSON] = Json.encodeToString(tasks)
+            // opening Tasks within a minute of this shows this copy without refetching
+            it[TodoistPreferences.LAST_FETCH_MILLIS] = fetchedAt
+        }
+    }
+    ReminderSync(store, api).sync(token, tasks).exceptionOrNull()?.let { Log.w(TAG, "background reminder sync failed", it) }
+    return tasks to fetchedAt
+}
+
+/**
+ * The periodic background sync ("Sync every"): send the offline queue, then fetch, re-plan and
+ * ring like the reminder check (see [checkRemindersJob]).
  */
 @LightJob(SYNC_JOB_KEY)
 val syncRemindersJob: LightJobHandler = { ctx, _ ->
@@ -94,22 +125,12 @@ val syncRemindersJob: LightJobHandler = { ctx, _ ->
         try {
             // send what was queued offline first, so the fetch reflects it
             OfflineSync.flush(PendingActionStore(ctx.dataStore), api, token)
-            val fetchedAt = System.currentTimeMillis()
-            val tasks = api.getUpcomingTasks(token).getOrNull()
-            if (tasks == null) {
+            val store = ReminderStore(ctx.dataStore)
+            val fetched = fetchAndPlanReminders(ctx, api, token, store)
+            if (fetched == null) {
                 LightJobResult.Retry
             } else {
-                runCatching {
-                    ctx.dataStore.edit {
-                        it[TodoistPreferences.TASKS_JSON] = Json.encodeToString(tasks)
-                        // opening Tasks within a minute of this shows this copy without refetching
-                        it[TodoistPreferences.LAST_FETCH_MILLIS] = fetchedAt
-                    }
-                }
-                val store = ReminderStore(ctx.dataStore)
-                val synced = ReminderSync(store, api).sync(token, tasks)
-                synced.exceptionOrNull()?.let { Log.w(TAG, "background reminder sync failed", it) }
-                runCatching { ReminderDelivery(store, ctx.notifications).deliverDue(tasks, fetchedAt) }
+                runCatching { ReminderDelivery(store, ctx.notifications).deliverDue(fetched.first, fetched.second) }
                     .onFailure { Log.w(TAG, "background reminder delivery failed", it) }
                 LightJobResult.Success(emptyMap(), null, null)
             }

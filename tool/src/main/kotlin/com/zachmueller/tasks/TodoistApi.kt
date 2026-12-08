@@ -151,6 +151,23 @@ class TodoistApi {
      * projects and the user, in one full `POST /sync` (`sync_token=*`). Archived and deleted
      * items are filtered out by [Lookups].
      */
+    /**
+     * The account (its id, and [TodoistUser.autoReminder]: minutes before a timed task's due time
+     * for the automatic reminder). Current Todoist apps don't save that reminder per task (the API
+     * lists none), so [withAutoReminders] applies it to timed tasks with no saved reminder.
+     */
+    suspend fun getUser(token: String): Result<TodoistUser?> = runCatching {
+        val response = client.submitForm(
+            url = "$BASE_URL/sync",
+            formParameters = parameters {
+                append("sync_token", "*")
+                append("resource_types", """["user"]""")
+            },
+        ) { bearerAuth(token) }
+        throwIfUnsuccessful(response.status, response.bodyAsText().takeIf { !response.status.isSuccess() })
+        response.body<SyncResponse>().user
+    }
+
     suspend fun getLookups(token: String): Result<Lookups> = runCatching {
         val response = client.submitForm(
             url = "$BASE_URL/sync",

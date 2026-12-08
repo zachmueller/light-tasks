@@ -116,6 +116,32 @@ private fun dueInstant(raw: String, zone: ZoneId): Long? {
     return date.atTime(time ?: return null).atZone(zone).toInstant().toEpochMilli()
 }
 
+/** Reminder ids [withAutoReminders] makes up start with this (Todoist's own ids never do). */
+const val AUTO_REMINDER_ID_PREFIX = "auto-"
+
+/**
+ * [reminders] plus the account's automatic reminder ([autoMinutes] before the due time; null =
+ * off) for every open timed task in [tasks] with no saved reminder. Current Todoist apps don't
+ * save the automatic reminder per task, though Todoist itself still sends it. Tasks with a saved
+ * reminder (older ones, or ones set by hand) use only those, as in Todoist. Tasks assigned to
+ * someone else ([myUserId]) get none: Todoist reminds their assignee.
+ */
+fun withAutoReminders(
+    reminders: List<TodoistReminder>,
+    tasks: Collection<TodoistTask>,
+    autoMinutes: Int?,
+    myUserId: String?,
+): List<TodoistReminder> {
+    if (autoMinutes == null || autoMinutes < 0) return reminders
+    val withSaved = reminders.filterNot { it.isDeleted }.map { it.taskId }.toSet()
+    val auto = tasks
+        .filter { !it.checked && it.id !in withSaved && it.due?.date?.contains('T') == true }
+        .filterNot { isAssignedToOthers(it, myUserId) }
+        .distinctBy { it.id }
+        .map { TodoistReminder(id = AUTO_REMINDER_ID_PREFIX + it.id, taskId = it.id, type = "relative", minuteOffset = autoMinutes) }
+    return reminders + auto
+}
+
 /** An alert that should be scheduled, with the task it's about (for its title and the pin). */
 data class PlannedAlert(val alert: ReminderAlert.Reminder, val task: TodoistTask)
 
@@ -324,9 +350,9 @@ enum class SyncInterval(val minutes: Int, val label: String) {
 }
 
 /**
- * How often the background job checks Tasks' schedule for reminders that came due, so how late
- * one can ring while Tasks is closed (a setting). Local only: no network. Background jobs can't
- * run more often than every 15 minutes. While Tasks is open it checks every minute instead.
+ * How often the background job fetches tasks and reminders and rings what has come due, so how
+ * late one can ring while Tasks is closed (a setting). Background jobs can't run more often than
+ * every 15 minutes. While Tasks is open it checks every minute instead.
  */
 enum class ReminderCheckInterval(val minutes: Int, val label: String) {
     FifteenMinutes(15, "15 minutes"),

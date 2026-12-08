@@ -96,6 +96,8 @@ data class TodoistCollaboratorState(
 data class TodoistUser(
     val id: String = "",
     @SerialName("full_name") val fullName: String = "",
+    /** Minutes before a timed task's due time for its automatic reminder (null: not given / off). */
+    @SerialName("auto_reminder") val autoReminder: Int? = null,
 )
 
 /**

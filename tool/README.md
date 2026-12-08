@@ -453,6 +453,14 @@ opens. See "Ringing" below.
     only apply to timed tasks. Recomputed each sync, so recurring tasks follow their next
     occurrence.
   - *Location* reminders are ignored.
+  - **Automatic reminders**: current Todoist apps don't save the account's automatic reminder
+    ("remind me N min before timed tasks", `user.auto_reminder`) as a reminder per task. Todoist
+    still sends it, but the API lists nothing (found 2026-12-09: a timed task made in a Todoist
+    app had no reminder in `GET /reminders`, in `/reminders?task_id=` or anywhere in a full
+    Sync). So every open timed task with **no saved reminder** gets one at due time minus
+    `auto_reminder` minutes (`withAutoReminders`, ids `auto-<task id>`). The setting is read on
+    each sync and cached. Tasks assigned to someone else get none. A task whose saved reminders
+    you removed in Todoist looks the same, so it rings here at the automatic time.
   - Free Todoist plans only allow at-due reminders (`minute_offset` 0); that just works.
 - **When it fires**: the phone **rings once** and Tasks gets an asterisk (see Ringing). Tasks
   doesn't open and the screen doesn't wake.
@@ -501,8 +509,10 @@ opens. See "Ringing" below.
   Tasks (any screen) clears it. A reminder that rings while Tasks is open pins and rings but
   leaves no asterisk, because leaving Tasks clears it too.
 - **When**: while Tasks is open, it checks every minute and rings on time. While it's closed,
-  the **reminder check** job rings due reminders every **15 min** (default) / 30 min / 1 hour,
-  so a reminder can be up to that late. A sync that finds a due reminder rings it straight away.
+  the **reminder check** job runs every **15 min** (default) / 30 min / 1 hour: it fetches
+  Upcoming and reminders (so ones added elsewhere, and new timed tasks, are seen), re-plans,
+  then rings what's due. A reminder can be up to that late. Offline, it rings from the last
+  fetch. "Sync every" also sends the offline queue.
   - Background jobs can't run more often than every 15 minutes (WorkManager), and the SDK has
     no "run once in N minutes" job, so 1 or 5 minutes would need a job that loops with the CPU
     awake. Not done.
@@ -521,9 +531,9 @@ opens. See "Ringing" below.
 
 Opened from a gear icon in the Upcoming bottom bar:
 - Snooze (ask each time / 15 min / 1 hour)
-- Check reminders every (15 min / 30 min / 1 hour): how late a reminder can ring while Tasks
-  is closed. Local only, no network.
-- Sync every (15 min / 30 min / 1 hour / 6 hours): fetching from Todoist.
+- Check reminders every (15 min / 30 min / 1 hour): how often the background fetches tasks and
+  reminders and rings what's due, so how late a reminder can ring while Tasks is closed.
+- Sync every (15 min / 30 min / 1 hour / 6 hours): sending the offline queue, plus the same fetch.
 - Reminder sound: On / "Off: tap to allow" / "Not allowed by LightOS".
 - Change Todoist token
 
@@ -553,7 +563,7 @@ Settings are stored in the tool's DataStore (LightOS has no settings UI for tool
 - **Delivery** (`ReminderDelivery.kt`) takes what's due off the schedule (one DataStore edit, behind
   a process-wide lock, so nothing is delivered twice), pins it, marks it fired, and posts the
   notification if `shouldRing` (a task newly pinned, by a reminder under 3 h old). It runs from
-  `@LightJob("check-reminders")`, after each sync, and every minute (or at the next fire time)
+  `@LightJob("check-reminders")` (which fetches and re-plans first), after each sync, and every minute (or at the next fire time)
   while any Tasks screen is up (`TasksOnScreen`, fed by the `TasksScreen` base class's
   `willShow` / `onAppPause`, which also clear the notification).
 - **Moving off SDK alerts**: the first delivery copies any SDK alerts still scheduled by an older

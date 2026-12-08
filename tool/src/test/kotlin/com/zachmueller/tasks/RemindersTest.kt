@@ -223,6 +223,51 @@ class RemindersTest {
         assertEquals(setOf<ReminderAlert>(due, snoozeDue), fired.toSet())
     }
 
+    // ---- Todoist's automatic reminder (not saved per task by current apps)
+
+    @Test
+    fun timedTasksWithNoSavedReminderGetTheAutomaticOne() {
+        val saved = relative("r1", "a", 30)
+        val tasks = listOf(
+            task("a", "2026-07-08T15:00:00"), // has a saved reminder: only that one
+            task("b", "2026-07-08T16:00:00Z"), // timed, none saved: automatic
+            task("c", "2026-07-08"), // all day: none
+            task("d", "2026-07-08T17:00:00", checked = true),
+        )
+        val all = withAutoReminders(listOf(saved), tasks, autoMinutes = 10, myUserId = "me")
+        assertEquals(listOf("r1", "auto-b"), all.map { it.id })
+        val auto = all.last()
+        assertEquals("b", auto.taskId)
+        assertEquals("relative", auto.type)
+        assertEquals(10, auto.minuteOffset)
+        // it fires like any relative reminder: 16:00Z minus 10 minutes
+        assertEquals(millis("2026-07-08T15:50:00"), reminderFireTime(auto, tasks[1], utc))
+    }
+
+    @Test
+    fun noAutomaticReminderWhenOffOrAssignedToSomeoneElse() {
+        val mine = task("a", "2026-07-08T15:00:00")
+        val theirs = task("b", "2026-07-08T15:00:00").copy(assigneeId = "someone")
+        assertEquals(emptyList(), withAutoReminders(emptyList(), listOf(mine), autoMinutes = null, myUserId = "me"))
+        assertEquals(emptyList(), withAutoReminders(emptyList(), listOf(mine), autoMinutes = -1, myUserId = "me"))
+        assertEquals(listOf("auto-a"), withAutoReminders(emptyList(), listOf(mine, theirs), 0, myUserId = "me").map { it.id })
+    }
+
+    @Test
+    fun aDeletedSavedReminderLeavesTheAutomaticOne() {
+        val deleted = relative("r1", "a", 30).copy(isDeleted = true)
+        val all = withAutoReminders(listOf(deleted), listOf(task("a", "2026-07-08T15:00:00")), 0, myUserId = "me")
+        assertEquals(listOf("r1", "auto-a"), all.map { it.id })
+    }
+
+    @Test
+    fun automaticReminderIdsRoundTripThroughTheSchedule() {
+        val all = withAutoReminders(emptyList(), listOf(task("b", "2026-07-08T12:30:00")), 0, myUserId = null)
+        val planned = planReminderAlerts(all, mapOf("b" to task("b", "2026-07-08T12:30:00")), now, emptySet(), utc)
+        val id = planned.single().alert.alertId
+        assertEquals(ReminderAlert.Reminder("auto-b", "b", millis("2026-07-08T12:30:00"), "2026-07-08T12:30:00"), ReminderAlert.parse(id))
+    }
+
     // ---- delivering due reminders (ring + asterisk)
 
     @Test

@@ -107,6 +107,23 @@ class ReminderStore(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[CHECK_MINUTES] = interval.minutes }
     }
 
+    /**
+     * The account's automatic reminder minutes (null: off) and user id, as last fetched; null
+     * if never fetched.
+     */
+    suspend fun autoReminder(): Pair<Int?, String>? {
+        val prefs = dataStore.data.first()
+        val minutes = prefs[AUTO_REMINDER_MINUTES] ?: return null
+        return minutes.takeIf { it >= 0 } to prefs[USER_ID].orEmpty()
+    }
+
+    suspend fun setAutoReminder(minutes: Int?, userId: String) {
+        dataStore.edit {
+            it[AUTO_REMINDER_MINUTES] = minutes?.takeIf { m -> m >= 0 } ?: -1
+            it[USER_ID] = userId
+        }
+    }
+
     /** Whether Tasks has asked for notification permission on its own (it asks once). */
     suspend fun askedForNotifications(): Boolean = dataStore.data.first()[ASKED_NOTIFICATIONS] == true
 
@@ -126,5 +143,7 @@ class ReminderStore(private val dataStore: DataStore<Preferences>) {
         val SCHEDULE_JSON = stringPreferencesKey("reminder_schedule_json")
         val CHECK_MINUTES = intPreferencesKey("setting_check_minutes")
         val ASKED_NOTIFICATIONS = booleanPreferencesKey("asked_post_notifications")
+        val AUTO_REMINDER_MINUTES = intPreferencesKey("todoist_auto_reminder_minutes")
+        val USER_ID = stringPreferencesKey("todoist_user_id")
     }
 }

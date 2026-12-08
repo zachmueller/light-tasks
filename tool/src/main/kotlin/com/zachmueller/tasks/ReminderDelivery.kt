@@ -160,16 +160,27 @@ suspend fun ringPermission(): RingPermission =
 const val CHECK_JOB_KEY = "check-reminders"
 
 /**
- * The periodic reminder check ("Check reminders every"): ring and pin what has come due. Local
- * only, against the last sync's task list; fetching is the sync job's.
+ * The periodic reminder check ("Check reminders every"): fetch tasks and reminders (so reminders
+ * and timed tasks added elsewhere are seen), re-plan, then ring and pin what has come due.
+ * Offline, it rings from the last fetch's list. Sending the offline queue is the sync job's.
  */
 @LightJob(CHECK_JOB_KEY)
 val checkRemindersJob: LightJobHandler = { ctx, _ ->
-    val prefs = ctx.dataStore.data.first()
-    val tasks = prefs[TodoistPreferences.TASKS_JSON]?.let { raw ->
-        runCatching { Json { ignoreUnknownKeys = true }.decodeFromString<List<TodoistTask>>(raw) }.getOrNull()
+    val store = ReminderStore(ctx.dataStore)
+    val token = TokenStore(ctx.dataStore).read()
+    val api = TodoistApi()
+    try {
+        val fetched = token?.takeIf { it.isNotBlank() }?.let { fetchAndPlanReminders(ctx, api, it, store) }
+        val (tasks, fetchedAt) = fetched ?: run {
+            val prefs = ctx.dataStore.data.first()
+            val cached = prefs[TodoistPreferences.TASKS_JSON]?.let { raw ->
+                runCatching { Json { ignoreUnknownKeys = true }.decodeFromString<List<TodoistTask>>(raw) }.getOrNull()
+            }
+            cached to (prefs[TodoistPreferences.LAST_FETCH_MILLIS] ?: 0L)
+        }
+        ReminderDelivery(store, ctx.notifications).deliverDue(tasks, fetchedAt)
+    } finally {
+        api.close()
     }
-    val fetchedAt = prefs[TodoistPreferences.LAST_FETCH_MILLIS] ?: 0L
-    ReminderDelivery(ReminderStore(ctx.dataStore), ctx.notifications).deliverDue(tasks, fetchedAt)
     LightJobResult.Success(emptyMap(), null, null)
 }
