@@ -6,12 +6,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.viewModelScope
 import com.thelightphone.sdk.LightNotifications
-import com.thelightphone.sdk.LightVibrationUsage
-import com.thelightphone.sdk.LightVibrationWaveform
-import com.thelightphone.sdk.LightVibrator
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SimpleLightScreen
-import com.thelightphone.sdk.vibrationAmplitudesOf
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -22,17 +18,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 
 /** What the home screen is showing. */
@@ -94,19 +88,9 @@ internal fun refreshDueOnShow(nowMillis: Long, lastFetchMillis: Long?, mustCheck
     return nowMillis - lastFetchMillis !in 0..<REFRESH_THROTTLE.inWholeMilliseconds
 }
 
-// a pin only buzzes if its alert is this fresh; catching up on old ones when Tasks opens is silent
-private val BUZZ_FRESHNESS = 2.minutes
-
-// a firm double buzz; Alarm usage so it vibrates with the screen off
-private val REMINDER_BUZZ = LightVibrationWaveform(
-    durations = listOf(400.milliseconds, 200.milliseconds, 400.milliseconds),
-    amplitudes = vibrationAmplitudesOf(255, 0, 255),
-)
-
 class TasksViewModel(
     private val dataStore: DataStore<Preferences>,
     private val notifications: LightNotifications,
-    private val vibrator: LightVibrator,
     /** Whether the phone has a connection; the current state first, then each change. */
     private val networkConnected: Flow<Boolean> = emptyFlow(),
     /** Enqueue the background flush job, so the queue gets sent even if Tasks is closed. */
@@ -121,7 +105,8 @@ class TasksViewModel(
     private val store = ReminderStore(dataStore)
     private val queue = PendingActionStore(dataStore)
     private val tokens = TokenStore(dataStore)
-    private val reminderSync = ReminderSync(store, notifications, api, clock, zone)
+    private val reminderSync = ReminderSync(store, api, clock, zone)
+    private val delivery = ReminderDelivery(store, notifications, clock, zone)
 
     private val _uiState = MutableStateFlow(TasksUiState())
     val uiState: StateFlow<TasksUiState> = _uiState.asStateFlow()
@@ -145,12 +130,6 @@ class TasksViewModel(
     private var pending: List<PendingAction> = emptyList()
     // completions taken back with UNDO: leaving the queue doesn't mean they were sent
     private val undone = mutableSetOf<String>()
-
-    // fired alerts are handled only while this screen shows (see handleFiredAlerts)
-    private var screenVisible = false
-    // when onAlert last signalled; a late reminder fires with an old time but should still buzz
-    private var lastSignalMillis = 0L
-    private val firedAlertsLock = Mutex()
 
     // editor to reopen once the error modal over it is dismissed
     private var reopenOnDismiss: TextInputRequest? = null
@@ -198,17 +177,19 @@ class TasksViewModel(
             }
         }
         viewModelScope.launch {
-            ReminderAlertSignal.fired.collect {
-                lastSignalMillis = clock()
-                if (screenVisible) handleFiredAlerts()
+            // while any Tasks screen is up, ring and pin reminders on the minute (the background
+            // job only checks every 15 minutes or more)
+            TasksOnScreen.visible.collectLatest { visible ->
+                while (visible) {
+                    deliverDueReminders()
+                    delay(nextCheckDelayMillis(runCatching { store.scheduledIds() }.getOrDefault(emptySet()), clock()))
+                }
             }
         }
     }
 
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
-        screenVisible = true
-        viewModelScope.launch { handleFiredAlerts() }
         if (skipRefreshOnNextScreenShow) {
             skipRefreshOnNextScreenShow = false
             return
@@ -236,11 +217,6 @@ class TasksViewModel(
             }
         }
         Log.d(TAG, "not refreshing: last fetch ${(clock() - (lastFetch ?: 0)) / 1000}s ago")
-    }
-
-    override fun onScreenHide(screen: SimpleLightScreen<Unit>) {
-        super.onScreenHide(screen)
-        screenVisible = false
     }
 
     private suspend fun loadStoredState() {
@@ -398,14 +374,7 @@ class TasksViewModel(
     private suspend fun snooze(task: TodoistTask, untilMillis: Long) {
         val alert = ReminderAlert.Snooze(task.id, untilMillis, alertDue(task))
         store.putAlertTasks(listOf(task), replace = false)
-        runCatching {
-            notifications.schedule(
-                id = alert.alertId,
-                triggerAtMillis = untilMillis,
-                title = plainText(taskTitle(task.content)),
-                text = "Snoozed reminder",
-            )
-        }.onFailure { Log.e(TAG, "could not schedule snooze", it) }
+        runCatching { store.schedule(listOf(alert.alertId)) }.onFailure { Log.e(TAG, "could not schedule snooze", it) }
         store.removePin(task.id)
     }
 
@@ -418,43 +387,16 @@ class TasksViewModel(
     }
 
     /**
-     * Pin the tasks of every alert that has fired, buzz once, and cancel the alerts (which also
-     * stops LightOS bringing Tasks back each time the screen turns off).
-     *
-     * Only runs while this screen is visible: LightOS opens Tasks in response to the alert's
-     * notification, and cancelling it any earlier could stop that from happening.
+     * Ring and pin the reminders that have come due (see [ReminderDelivery]). A new pin may be
+     * for a task completed elsewhere since: fetch to check, whenever the last fetch was.
      */
-    private suspend fun handleFiredAlerts() = firedAlertsLock.withLock {
-        val now = clock()
-        val fired = firedAlerts(notifications.scheduledAlertIds.value, now)
-        if (fired.isEmpty()) return@withLock
-        val known = tasks.orEmpty().associateBy { it.id }
-        val snapshots = store.alertTasks()
-        val alreadyPinned = pins.map { it.taskId }.toSet()
-        val zone = zone()
-        val newPins = fired.mapNotNull { alert ->
-            val fetched = known[alert.taskId]
-            // fetched since it fired and already moved on (done elsewhere): nothing to remind of
-            if (fetched != null && tasksFetchedAt >= alert.fireAtMillis && occurrencePassed(alert.due, fetched, zone)) {
-                return@mapNotNull null
-            }
-            val task = fetched ?: snapshots[alert.taskId] ?: TodoistTask(id = alert.taskId, content = "Task")
-            Pin(taskId = alert.taskId, task = task, firedAtMillis = alert.fireAtMillis, firedDue = alert.due)
-        }
-        store.addPins(newPins)
-        store.markFired(fired.map { it.alertId }, now)
-        fired.forEach { notifications.cancel(it.alertId) }
-        val freshness = BUZZ_FRESHNESS.inWholeMilliseconds
-        val fresh = now - lastSignalMillis < freshness || fired.any { now - it.fireAtMillis < freshness }
-        if (fresh && newPins.any { it.taskId !in alreadyPinned }) {
-            runCatching { vibrator.vibrate(REMINDER_BUZZ, LightVibrationUsage.Alarm) }
-        }
-        Log.d(TAG, "pinned ${newPins.size} of ${fired.size} fired alert(s)")
-        // it may have been completed elsewhere since it fired: check now, whenever the last fetch was
-        if (newPins.any { it.taskId !in alreadyPinned }) {
-            pinsToCheck = true
-            if (token != null && _uiState.value.mode is TasksMode.Upcoming) refresh(showLoading = false, again = true)
-        }
+    private suspend fun deliverDueReminders() {
+        val added = runCatching { delivery.deliverDue(tasks, tasksFetchedAt) }
+            .onFailure { Log.w(TAG, "reminder delivery failed", it) }
+            .getOrDefault(emptyList())
+        if (added.isEmpty()) return
+        pinsToCheck = true
+        if (token != null && _uiState.value.mode is TasksMode.Upcoming) refresh(showLoading = false, again = true)
     }
 
     /**
@@ -513,13 +455,16 @@ class TasksViewModel(
                 showTasks(list)
                 // a fetch got through, so we're online, whatever an earlier send hit
                 _uiState.update { it.copy(offline = false) }
-                // reminders never block or fail the list; late ones fire straight away
+                // reminders never block or fail the list; late ones ring straight away
                 reminderSync.sync(currentToken, list)
                     .onFailure {
                         Log.w(TAG, "reminder sync failed", it)
                         // the pins weren't checked
                         pinsToCheck = pinsToCheck || checkingPins
                     }
+                // checked against this fetch, so new pins need no further one
+                runCatching { delivery.deliverDue(list, fetchedAt) }
+                    .onFailure { Log.w(TAG, "reminder delivery failed", it) }
                 _uiState.update { it.copy(refreshing = false) }
             },
             onFailure = { error ->

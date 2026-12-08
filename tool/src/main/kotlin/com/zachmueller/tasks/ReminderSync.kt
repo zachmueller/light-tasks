@@ -5,13 +5,7 @@ import androidx.datastore.preferences.core.edit
 import com.thelightphone.sdk.LightJob
 import com.thelightphone.sdk.LightJobHandler
 import com.thelightphone.sdk.LightJobResult
-import com.thelightphone.sdk.LightNotifications
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
-import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.time.Duration.Companion.days
 
@@ -20,10 +14,12 @@ private const val TAG = "ReminderSync"
 // absolute reminders on tasks outside the Upcoming fetch need one request each; keep it bounded
 private const val MAX_EXTRA_TASK_FETCHES = 20
 
-/** Brings the phone's scheduled alerts and pins in line with Todoist's reminders. */
+/**
+ * Brings Tasks' reminder schedule and pins in line with Todoist's reminders. Ringing what comes
+ * due is [ReminderDelivery]'s job.
+ */
 class ReminderSync(
     private val store: ReminderStore,
-    private val notifications: LightNotifications,
     private val api: TodoistApi,
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
@@ -48,17 +44,10 @@ class ReminderSync(
             .forEach { id -> api.getTask(token, id).getOrNull()?.let { tasksById[id] = it } }
 
         val planned = planReminderAlerts(reminders, tasksById, now, store.firedAlertIds(), zone)
-        val scheduled = notifications.scheduledAlertIds.value
-        val changes = reconcileAlerts(planned, scheduled, now)
-        changes.toCancel.forEach(notifications::cancel)
-        changes.toSchedule.forEach { (alert, task) ->
-            notifications.schedule(
-                id = alert.alertId,
-                triggerAtMillis = alert.fireAtMillis,
-                title = plainText(taskTitle(task.content)),
-                text = task.due?.let { formatDueDetail(it, LocalDate.now(zone), zone) }?.let { "Due $it" } ?: "Reminder",
-            )
-        }
+        val changes = reconcileAlerts(planned, store.scheduledIds(), now)
+        store.unschedule(changes.toCancel)
+        // a late one (< 3 h) goes in at its past time: the next check rings it
+        store.schedule(changes.toSchedule.map { it.alert.alertId })
         // snapshots for every planned alert, plus whatever pending snoozes already rely on
         store.putAlertTasks(planned.map { it.task }, replace = false)
         Log.d(TAG, "reminders=${reminders.size} planned=${planned.size} scheduled+=${changes.toSchedule.size} cancelled=${changes.toCancel.size}")
@@ -89,22 +78,12 @@ class ReminderSync(
     }
 }
 
-/**
- * Raised from [ToolEntryPoint.onAlert]. That callback gets no context, so it can't pin or buzz;
- * the home screen listens for this and does both while it's on screen.
- */
-object ReminderAlertSignal {
-    private val _fired = MutableSharedFlow<String>(extraBufferCapacity = 16)
-    val fired: SharedFlow<String> = _fired.asSharedFlow()
-
-    fun raise(alertId: String) {
-        _fired.tryEmit(alertId)
-    }
-}
-
 const val SYNC_JOB_KEY = "sync-reminders"
 
-/** The periodic background sync: send the offline queue, refresh the Upcoming cache and re-plan reminder alerts. */
+/**
+ * The periodic background sync ("Sync every"): send the offline queue, refresh the Upcoming
+ * cache, re-plan reminders, and ring any that are due (a late one found by this sync rings now).
+ */
 @LightJob(SYNC_JOB_KEY)
 val syncRemindersJob: LightJobHandler = { ctx, _ ->
     val token = TokenStore(ctx.dataStore).read()
@@ -127,8 +106,11 @@ val syncRemindersJob: LightJobHandler = { ctx, _ ->
                         it[TodoistPreferences.LAST_FETCH_MILLIS] = fetchedAt
                     }
                 }
-                val synced = ReminderSync(ReminderStore(ctx.dataStore), ctx.notifications, api).sync(token, tasks)
+                val store = ReminderStore(ctx.dataStore)
+                val synced = ReminderSync(store, api).sync(token, tasks)
                 synced.exceptionOrNull()?.let { Log.w(TAG, "background reminder sync failed", it) }
+                runCatching { ReminderDelivery(store, ctx.notifications).deliverDue(tasks, fetchedAt) }
+                    .onFailure { Log.w(TAG, "background reminder delivery failed", it) }
                 LightJobResult.Success(emptyMap(), null, null)
             }
         } finally {

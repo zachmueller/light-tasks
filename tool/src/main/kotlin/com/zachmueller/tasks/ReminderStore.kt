@@ -2,6 +2,7 @@ package com.zachmueller.tasks
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -49,6 +50,34 @@ class ReminderStore(private val dataStore: DataStore<Preferences>) {
         }
     }
 
+    /**
+     * Tasks' own schedule: the ids ([ReminderAlert.alertId]) of reminders and snoozes still to
+     * ring. Planned by [ReminderSync], rung by [ReminderDelivery].
+     */
+    suspend fun scheduledIds(): Set<String> = decode(dataStore.data.first()[SCHEDULE_JSON]) ?: emptySet()
+
+    suspend fun schedule(ids: Collection<String>) = editSchedule { it + ids }
+
+    suspend fun unschedule(ids: Collection<String>) = editSchedule { it - ids.toSet() }
+
+    /** Removes and returns what is due at [nowMillis], in one edit, so nothing is delivered twice. */
+    suspend fun takeDue(nowMillis: Long): List<ReminderAlert> {
+        var due = emptyList<ReminderAlert>()
+        dataStore.edit { prefs ->
+            val current = decode<Set<String>>(prefs[SCHEDULE_JSON]) ?: emptySet()
+            due = firedAlerts(current, nowMillis)
+            if (due.isNotEmpty()) prefs[SCHEDULE_JSON] = json.encodeToString(current - due.map { it.alertId }.toSet())
+        }
+        return due
+    }
+
+    private suspend fun editSchedule(transform: (Set<String>) -> Set<String>) {
+        dataStore.edit { prefs ->
+            val current = decode<Set<String>>(prefs[SCHEDULE_JSON]) ?: emptySet()
+            prefs[SCHEDULE_JSON] = json.encodeToString(transform(current))
+        }
+    }
+
     /** The task behind each scheduled alert, so a fired alert can be pinned without a fetch. */
     suspend fun alertTasks(): Map<String, TodoistTask> = decode(dataStore.data.first()[ALERT_TASKS_JSON]) ?: emptyMap()
 
@@ -71,6 +100,20 @@ class ReminderStore(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[SYNC_MINUTES] = interval.minutes }
     }
 
+    val checkInterval: Flow<ReminderCheckInterval> =
+        dataStore.data.map { ReminderCheckInterval.fromStorage(it[CHECK_MINUTES]) }
+
+    suspend fun setCheckInterval(interval: ReminderCheckInterval) {
+        dataStore.edit { it[CHECK_MINUTES] = interval.minutes }
+    }
+
+    /** Whether Tasks has asked for notification permission on its own (it asks once). */
+    suspend fun askedForNotifications(): Boolean = dataStore.data.first()[ASKED_NOTIFICATIONS] == true
+
+    suspend fun setAskedForNotifications() {
+        dataStore.edit { it[ASKED_NOTIFICATIONS] = true }
+    }
+
     private inline fun <reified T> decode(raw: String?): T? =
         raw?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
 
@@ -80,5 +123,8 @@ class ReminderStore(private val dataStore: DataStore<Preferences>) {
         val ALERT_TASKS_JSON = stringPreferencesKey("reminder_alert_tasks_json")
         val SNOOZE_MODE = stringPreferencesKey("setting_snooze_mode")
         val SYNC_MINUTES = intPreferencesKey("setting_sync_minutes")
+        val SCHEDULE_JSON = stringPreferencesKey("reminder_schedule_json")
+        val CHECK_MINUTES = intPreferencesKey("setting_check_minutes")
+        val ASKED_NOTIFICATIONS = booleanPreferencesKey("asked_post_notifications")
     }
 }

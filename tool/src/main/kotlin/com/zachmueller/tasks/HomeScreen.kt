@@ -13,11 +13,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import android.Manifest
 import android.util.Log
 import com.thelightphone.sdk.InitialScreen
-import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightWork
 import com.thelightphone.sdk.SealedLightActivity
+import com.thelightphone.sdk.rememberPermissionRequestLauncher
 import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
@@ -39,8 +40,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 @InitialScreen
-class HomeScreen(private val sealedActivity: SealedLightActivity) :
-    LightScreen<Unit, TasksViewModel>(sealedActivity) {
+class HomeScreen(sealedActivity: SealedLightActivity) :
+    TasksScreen<Unit, TasksViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<TasksViewModel>
         get() = TasksViewModel::class.java
@@ -50,7 +51,6 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
         return TasksViewModel(
             dataStore = context.dataStore,
             notifications = context.notifications,
-            vibrator = sealedActivity.vibrator,
             networkConnected = context.connectivity.observeNetworkStatus()
                 .map { it.isConnected }
                 .distinctUntilChanged()
@@ -64,14 +64,32 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) :
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.uiState.collectAsState()
-        // POST_NOTIFICATIONS (needed for reminders to buzz and bring Tasks forward) is not
-        // requested: LightOS 592 refuses it with a "Not allowed" screen the user can't leave.
-        // Request it again (rememberPermissionRequestLauncher) once LightOS grants it to tools.
+        val notificationPermission = rememberPermissionRequestLauncher(Manifest.permission.POST_NOTIFICATIONS)
 
-        // (re)register the background sync at the chosen interval; an unchanged one is a no-op
+        // (re)register the background sync and reminder check at the chosen intervals; an
+        // unchanged one is a no-op
         LaunchedEffect(Unit) {
-            val interval = ReminderStore(lightContext.dataStore).syncInterval.first()
-            LightWork.enqueuePeriodic(lightContext, SYNC_JOB_KEY, interval.duration)
+            val store = ReminderStore(lightContext.dataStore)
+            LightWork.enqueuePeriodic(lightContext, SYNC_JOB_KEY, store.syncInterval.first().duration)
+            LightWork.enqueuePeriodic(lightContext, CHECK_JOB_KEY, store.checkInterval.first().duration)
+        }
+
+        // reminders ring through a notification: ask once, when the list first shows (not over
+        // the token editor), and only if LightOS would grant it (Settings can ask again)
+        val showingList = state.mode is TasksMode.Upcoming
+        LaunchedEffect(showingList, notificationPermission) {
+            if (!showingList || notificationPermission == null) return@LaunchedEffect
+            val store = ReminderStore(lightContext.dataStore)
+            if (store.askedForNotifications()) return@LaunchedEffect
+            when (ringPermission()) {
+                RingPermission.NotAllowed -> {
+                    store.setAskedForNotifications()
+                    notificationPermission.launch()
+                }
+                RingPermission.Allowed -> store.setAskedForNotifications()
+                // blocked: ask once a LightOS update allows it; unknown: try again next time
+                RingPermission.BlockedByLightOs, RingPermission.Unknown -> Unit
+            }
         }
 
         LaunchedEffect(Unit) {

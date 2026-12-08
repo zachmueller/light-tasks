@@ -223,6 +223,80 @@ class RemindersTest {
         assertEquals(setOf<ReminderAlert>(due, snoozeDue), fired.toSet())
     }
 
+    // ---- delivering due reminders (ring + asterisk)
+
+    @Test
+    fun firedRemindersPinUnlessTheTaskMovedOnAfterItFired() {
+        val stillDue = ReminderAlert.Reminder("r1", "a", now - 5.minutes.inWholeMilliseconds, due = "2026-07-08")
+        val doneElsewhere = ReminderAlert.Reminder("r2", "b", now - 5.minutes.inWholeMilliseconds, due = "2026-07-08")
+        val unknown = ReminderAlert.Snooze("c", now - 1)
+        val known = mapOf(
+            "a" to task("a", "2026-07-08"),
+            // a repeating task completed elsewhere: Todoist moved it to its next date
+            "b" to task("b", "2026-07-09"),
+        )
+        val pins = pinsForFired(
+            listOf(stillDue, doneElsewhere, unknown),
+            known,
+            knownFetchedAt = now,
+            snapshots = mapOf("c" to task("c", null, content = "Snoozed one")),
+            zone = utc,
+        )
+        assertEquals(listOf("a", "c"), pins.map { it.taskId })
+        assertEquals("Snoozed one", pins[1].task.content)
+        assertEquals("2026-07-08", pins[0].firedDue)
+    }
+
+    @Test
+    fun aFetchFromBeforeTheReminderFiredDoesNotSkipIt() {
+        val alert = ReminderAlert.Reminder("r", "b", now, due = "2026-07-08")
+        val pins = pinsForFired(
+            listOf(alert),
+            mapOf("b" to task("b", "2026-07-09")),
+            knownFetchedAt = now - 1,
+            snapshots = emptyMap(),
+            zone = utc,
+        )
+        assertEquals(listOf("b"), pins.map { it.taskId })
+    }
+
+    @Test
+    fun ringsOnlyForAFreshReminderOnATaskNotPinnedYet() {
+        val fresh = Pin("a", task("a", null), firedAtMillis = now - 10.minutes.inWholeMilliseconds)
+        val stale = Pin("b", task("b", null), firedAtMillis = now - 4.hours.inWholeMilliseconds)
+        assertTrue(shouldRing(listOf(fresh), alreadyPinned = emptySet(), nowMillis = now))
+        assertFalse(shouldRing(listOf(fresh), alreadyPinned = setOf("a"), nowMillis = now))
+        assertFalse(shouldRing(listOf(stale), alreadyPinned = emptySet(), nowMillis = now))
+        assertFalse(shouldRing(emptyList(), alreadyPinned = emptySet(), nowMillis = now))
+    }
+
+    @Test
+    fun theNotificationNamesTheTaskInPlainText() {
+        val one = Pin("a", task("a", null, content = "* Call [Sam](https://x.y)"), firedAtMillis = now)
+        val two = Pin("b", task("b", null, content = "Water plants"), firedAtMillis = now)
+        assertEquals("Call Sam\u2197" to "Reminder", reminderNotificationText(listOf(one)))
+        assertEquals("Water plants" to "and 1 more reminder(s)", reminderNotificationText(listOf(two, one)))
+    }
+
+    @Test
+    fun whileOpenTheNextCheckLandsOnTheNextFireTimeOrWithinAMinute() {
+        val soon = ReminderAlert.Reminder("r", "a", now + 20_000).alertId
+        val past = ReminderAlert.Reminder("p", "a", now - 20_000).alertId
+        val later = ReminderAlert.Snooze("b", now + 10.minutes.inWholeMilliseconds).alertId
+        assertEquals(20_000L, nextCheckDelayMillis(setOf(soon, past, later), now))
+        assertEquals(60_000L, nextCheckDelayMillis(setOf(later), now))
+        assertEquals(60_000L, nextCheckDelayMillis(emptySet(), now))
+        assertEquals(1_000L, nextCheckDelayMillis(setOf(ReminderAlert.Snooze("c", now + 10).alertId), now))
+    }
+
+    @Test
+    fun reminderChecksDefaultToEveryFifteenMinutes() {
+        assertEquals(ReminderCheckInterval.FifteenMinutes, ReminderCheckInterval.fromStorage(null))
+        assertEquals(ReminderCheckInterval.OneHour, ReminderCheckInterval.fromStorage(60))
+        assertEquals(listOf(15, 30, 60), ReminderCheckInterval.entries.map { it.minutes })
+        assertEquals(ReminderCheckInterval.FifteenMinutes, ReminderCheckInterval.OneHour.next(ReminderCheckInterval.entries))
+    }
+
     // ---- pins and the REMINDERS section
 
     @Test

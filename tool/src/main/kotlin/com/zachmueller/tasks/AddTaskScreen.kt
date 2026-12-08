@@ -275,7 +275,7 @@ internal const val NOT_SET = "Not set"
 class AddTaskScreen(
     sealedActivity: SealedLightActivity,
     private val lookups: Lookups,
-) : LightScreen<TaskDraft, AddTaskViewModel>(sealedActivity) {
+) : TasksScreen<TaskDraft, AddTaskViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<AddTaskViewModel>
         get() = AddTaskViewModel::class.java
@@ -319,7 +319,7 @@ class EditTaskScreen(
     sealedActivity: SealedLightActivity,
     private val lookups: Lookups,
     private val initial: TaskDraft,
-) : LightScreen<TaskDraft, AddTaskViewModel>(sealedActivity) {
+) : TasksScreen<TaskDraft, AddTaskViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<AddTaskViewModel>
         get() = AddTaskViewModel::class.java

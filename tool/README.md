@@ -438,8 +438,12 @@ sent to Todoist once it's reachable again.
 
 ## Reminders (built 2026-12-07)
 
-Goal: Todoist reminders buzz the phone and surface their tasks at the top of the list.
+Goal: Todoist reminders ring the phone and surface their tasks at the top of the list.
 The phone has no Todoist app, so this tool is the only way they reach it.
+
+Since 2026-12-09 (LightOS 610) a reminder behaves like a text in Light's Phone tool: the phone
+plays its notification sound and **Tasks shows with an asterisk** in the tool list. Nothing
+opens. See "Ringing" below.
 
 ### Behavior
 
@@ -450,8 +454,8 @@ The phone has no Todoist app, so this tool is the only way they reach it.
     occurrence.
   - *Location* reminders are ignored.
   - Free Todoist plans only allow at-due reminders (`minute_offset` 0); that just works.
-- **When it fires**: the phone **buzzes once** and Tasks **opens once**. It does not keep
-  coming back when the screen turns off.
+- **When it fires**: the phone **rings once** and Tasks gets an asterisk (see Ringing). Tasks
+  doesn't open and the screen doesn't wake.
 - **REMINDERS section**: pinned to the very top of the list, above Overdue and every day.
   - Each row shows the task's **due time**, not the reminder time.
   - The task also still appears in its usual section below.
@@ -461,7 +465,8 @@ The phone has no Todoist app, so this tool is the only way they reach it.
   the words don't fit the bar.
   - **Complete** closes the task in Todoist and drops the pin.
   - **Dismiss** drops the pin (phone only; Todoist is unchanged).
-  - **Snooze** drops the pin and re-fires (buzz + open + pin) later.
+  - **Snooze** drops the pin and re-fires (ring + asterisk + pin) later, as late as a reminder
+    can be (see Ringing).
   - **Reschedule** moves the task in Todoist and drops the pin (see Rescheduling).
   - A pin also goes when the task is completed or deleted elsewhere (noticed on the next sync).
   - **Repeating tasks** don't close when completed: Todoist moves them to their next date. So
@@ -482,70 +487,86 @@ The phone has no Todoist app, so this tool is the only way they reach it.
     the phone within about one interval. The phone may delay a sync.
   - The app also syncs whenever it's opened, as now.
 - **Late reminders**: if a sync finds a reminder whose time passed less than **3 hours** ago
-  and it hasn't fired here, it buzzes and pins immediately. Older ones are skipped (the task
-  still shows under its day).
+  and it hasn't fired here, it rings and pins immediately. Older ones are skipped (the task
+  still shows under its day). A reminder that sat due for more than 3 hours (e.g. the phone was
+  off) pins silently.
+
+### Ringing (built 2026-12-09)
+
+- **Sound**: one notification from Tasks. It plays the phone's notification sound and follows the
+  ring / vibrate / silent mode. With the ringer on it only sounds: the SDK's notification
+  channel has vibration off, unlike LightOS's own text channel. In vibrate mode it buzzes
+  instead. Tasks no longer does a buzz of its own.
+- **Asterisk**: LightOS marks a tool in the tool list while it has a notification up. Opening
+  Tasks (any screen) clears it. A reminder that rings while Tasks is open pins and rings but
+  leaves no asterisk, because leaving Tasks clears it too.
+- **When**: while Tasks is open, it checks every minute and rings on time. While it's closed,
+  the **reminder check** job rings due reminders every **15 min** (default) / 30 min / 1 hour,
+  so a reminder can be up to that late. A sync that finds a due reminder rings it straight away.
+  - Background jobs can't run more often than every 15 minutes (WorkManager), and the SDK has
+    no "run once in N minutes" job, so 1 or 5 minutes would need a job that loops with the CPU
+    awake. Not done.
+  - On LightOS 610 Doze is off and Tasks is in the "exempted" standby bucket, so the jobs
+    run on time.
+- **Permission**: `POST_NOTIFICATIONS`. Tasks asks once, the first time the list shows, and only
+  if LightOS would grant it (`checkPermission` says Denied, not BlockedByServer). LightOS 610
+  shows a DENY / ACCEPT page. Settings → Reminder sound shows the state and asks again. Without
+  it, reminders still pin, silently, with no asterisk.
+- **Why not SDK alerts**: every SDK alert posts a notification that makes LightOS open the tool,
+  wake the screen, and bring it back on each screen-off until dismissed. There is no opt-out,
+  and that's not the Phone shape. A "quiet alert" or delayed one-off job in the SDK would let
+  reminders ring on time without that.
 
 ### Settings screen (new)
 
 Opened from a gear icon in the Upcoming bottom bar:
 - Snooze (ask each time / 15 min / 1 hour)
-- Sync every (15 min / 30 min / 1 hour / 6 hours)
+- Check reminders every (15 min / 30 min / 1 hour): how late a reminder can ring while Tasks
+  is closed. Local only, no network.
+- Sync every (15 min / 30 min / 1 hour / 6 hours): fetching from Todoist.
+- Reminder sound: On / "Off: tap to allow" / "Not allowed by LightOS".
 - Change Todoist token
-
-(A "Reminder alerts" permission row was tried and removed; see the LightOS 592 limitation.)
 
 Settings are stored in the tool's DataStore (LightOS has no settings UI for tools).
 
-Tasks does **not** request notification permission yet; see the LightOS 592 limitation below.
 
 ### How it's built
 
-- `lighttool.toml`: `capabilities = ["alerts"]`. `POST_NOTIFICATIONS` is not requested yet (see below).
-- **Alert ids carry their own data** (`Reminders.kt`): `r|<reminder>|<task>|<fireAt>|<due>` for
+- `lighttool.toml`: `POST_NOTIFICATIONS` in `permissions`, and no `alerts` capability (so no exact
+  alarms or boot receiver of the SDK's).
+- **Schedule ids carry their own data** (`Reminders.kt`): `r|<reminder>|<task>|<fireAt>|<due>` for
   reminders and `s|<task>|<fireAt>|<due>` for snoozes, `<due>` being the task's `due.date` when
-  the alert was set (empty if none). A fired alert can be handled without a lookup, even after
-  process death or a reboot, because the ids live in the SDK's alert store.
-  - The due date has to travel in the id: by the time Tasks opens to pin a fired alert, a
-    background sync may already have fetched the task at its next date.
+  it was scheduled (empty if none). They live in Tasks' own schedule (`reminder_schedule_json`),
+  so a due one can be handled without a lookup, after process death or a reboot.
+  - The due date has to travel in the id: by the time a reminder is delivered, a background
+    sync may already have fetched the task at its next date.
   - Ids without `<due>` (older builds) still parse, with the date unknown. "Already fired"
     is matched without `<due>` (`firedKey`), so a reminder doesn't fire again just because its
     task moved, or because the id format changed.
-  - The pin keeps the alert's date as `firedDue`. `occurrencePassed()` compares it with the
-    task's latest due (as parsed dates, so formatting doesn't matter). Pinning skips an alert whose
-    task was already fetched at another date after the alert fired.
+  - The pin keeps the id's date as `firedDue`. `occurrencePassed()` compares it with the
+    task's latest due (as parsed dates, so formatting doesn't matter). Delivery skips a reminder
+    whose task was already fetched at another date after it came due (`pinsForFired`).
 - **Sync** (`ReminderSync.kt`) runs after every successful list refresh and from the periodic
-  `@LightJob("sync-reminders")`. It fetches reminders, computes fire times, schedules new
-  alerts and cancels stale *future* ones, and drops pins for tasks completed, deleted or
-  moved on elsewhere. A late reminder (< 3 h) is scheduled at its past time, and the SDK delivers it
-  immediately.
-- **Firing**:
-  1. `ToolEntryPoint.onAlert` has no context, so it only raises `ReminderAlertSignal` and
-     keeps the alert.
-  2. The home screen, while visible, pins the task, buzzes once, and cancels the alert.
-     Cancelling also stops LightOS reopening Tasks, which gives "open once".
-  3. The buzz comes from the home screen: the SDK's alert channel has vibration disabled, and
-     only screens can reach the vibrator.
-  4. Catching up on old alerts when Tasks opens is silent. Only alerts from the last
-     ~2 minutes buzz.
-- **State** (`ReminderStore.kt`, DataStore): pins, alert ids already fired (pruned after a
-  week), task snapshots for scheduled alerts, and the settings.
+  `@LightJob("sync-reminders")`. It fetches reminders, computes fire times, adds new ones to the
+  schedule and drops stale *future* ones, and drops pins for tasks completed, deleted or moved on
+  elsewhere. A late reminder (< 3 h) goes in at its past time and is delivered right after.
+- **Delivery** (`ReminderDelivery.kt`) takes what's due off the schedule (one DataStore edit, behind
+  a process-wide lock, so nothing is delivered twice), pins it, marks it fired, and posts the
+  notification if `shouldRing` (a task newly pinned, by a reminder under 3 h old). It runs from
+  `@LightJob("check-reminders")`, after each sync, and every minute (or at the next fire time)
+  while any Tasks screen is up (`TasksOnScreen`, fed by the `TasksScreen` base class's
+  `willShow` / `onAppPause`, which also clear the notification).
+- **Moving off SDK alerts**: the first delivery copies any SDK alerts still scheduled by an older
+  build (snoozes included) onto the schedule and cancels them.
+- **State** (`ReminderStore.kt`, DataStore): the schedule, pins, ids already fired (pruned after a
+  week), task snapshots for scheduled reminders, and the settings.
 
-### LightOS 592 limitation (as of 2026-12-07)
+### LightOS 592 (history)
 
-LightOS 592 refuses `POST_NOTIFICATIONS` for tools ("not grantable by this server"; its
-permission screen shows "Not allowed"). Without it:
-
-- **Still works:** alerts are scheduled, fire on time and run `onAlert`. Fired reminders are
-  pinned the next time Tasks is opened.
-- **Doesn't work:** LightOS can't bring Tasks forward, and Tasks can't buzz while it's closed.
-
-Requesting it is worse than useless on 592. LightOS shows a full-screen "Not allowed" page with
-no way out, until the screen is turned off. So Tasks doesn't ask at all.
-
-The SDK's default permission list includes `POST_NOTIFICATIONS`, so this should be possible on a
-later LightOS. When it is, add the request back:
-- `rememberPermissionRequestLauncher(Manifest.permission.POST_NOTIFICATIONS)`, asked once.
-- A Settings row to ask again.
+LightOS 592 refused `POST_NOTIFICATIONS` for tools ("not grantable by this server"). Asking showed
+a full-screen "Not allowed" page with no way out, and its LightOS lacked the SDK's notification
+listener, so alerts couldn't bring Tasks forward. Tasks now asks only when `checkPermission`
+says the permission can be granted.
 
 ## How it works
 
@@ -570,7 +591,8 @@ later LightOS. When it is, add the request back:
 | `OfflineQueue.kt` / `OfflineSync.kt` | The offline queue: pure logic, then DataStore, the flush lock and the background `flush-queue` job. |
 | `SettingsScreen.kt` | Snooze, sync interval, Todoist token. |
 | `Reminders.kt` | Pure reminder logic: fire times, alert ids, planning/reconciling, pins, snooze (unit-tested). |
-| `ReminderSync.kt` / `ReminderStore.kt` | Scheduling against `LightNotifications`, the background job, and DataStore state. |
+| `ReminderSync.kt` / `ReminderStore.kt` | Planning the reminder schedule, the background sync job, and DataStore state. |
+| `ReminderDelivery.kt` | Ringing and pinning due reminders, the reminder check job, `TasksOnScreen` / `TasksScreen` (asterisk clearing). |
 | `TokenStore.kt` | The only reader/writer of the token: AES-GCM with an Android Keystore key, moves a plaintext token from older versions (unit-tested with a fake cipher). |
 | `TodoistPreferences.kt` | DataStore keys: the encrypted API token, and JSON caches of the last fetch, the lookups and opened tasks' comments (so they work offline). |
 

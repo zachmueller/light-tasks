@@ -11,16 +11,16 @@ import kotlin.time.Duration.Companion.minutes
 
 /*
  * Pure, Android-free reminder logic (unit-tested in RemindersTest). The Android side
- * (scheduling with LightNotifications, DataStore) lives in ReminderSync / ReminderStore.
+ * (DataStore, the background jobs, ringing) lives in ReminderSync / ReminderStore / ReminderDelivery.
  */
 
 /** Reminders whose time passed less than this long ago still fire when first seen. */
 val LATE_REMINDER_WINDOW: Duration = 3.hours
 
 /**
- * An alert scheduled with LightNotifications. The alert id encodes everything needed when it
- * fires (which task, when it was due to fire, and the task's due date then), so nothing else has
- * to be looked up — the id survives process death and reboots inside the SDK's own alert store.
+ * A reminder (or snooze) on Tasks' own schedule ([ReminderStore.scheduledIds]). Its id encodes
+ * everything needed when it comes due (which task, when it fires, and the task's due date then),
+ * so nothing else has to be looked up. Older builds scheduled the same ids as SDK alerts.
  */
 sealed class ReminderAlert {
     abstract val taskId: String
@@ -152,8 +152,8 @@ data class AlertChanges(val toSchedule: List<PlannedAlert>, val toCancel: List<S
 /**
  * What to change so the scheduled reminder alerts match [planned].
  *
- * Only *future* reminder alerts are ever cancelled. One whose time has passed has fired and is
- * waiting for the home screen to pin it; snoozes are the user's and are left alone.
+ * Only *future* reminder alerts are ever cancelled. One whose time has passed is due and waiting
+ * for the next check to ring and pin it; snoozes are the user's and are left alone.
  */
 fun reconcileAlerts(planned: List<PlannedAlert>, scheduledIds: Set<String>, nowMillis: Long): AlertChanges {
     val plannedIds = planned.map { it.alert.alertId }.toSet()
@@ -168,6 +168,62 @@ fun reconcileAlerts(planned: List<PlannedAlert>, scheduledIds: Set<String>, nowM
 /** Scheduled alerts of ours whose time has come: they've fired and need pinning. */
 fun firedAlerts(scheduledIds: Set<String>, nowMillis: Long): List<ReminderAlert> =
     scheduledIds.mapNotNull(ReminderAlert::parse).filter { it.fireAtMillis <= nowMillis }
+
+/**
+ * The pins for [fired] alerts. [known] is the latest task list, fetched at [knownFetchedAt] (0 if
+ * unknown); [snapshots] are the copies kept when the alerts were scheduled.
+ *
+ * An alert whose task was fetched *after* it fired, already moved on to another date, pins
+ * nothing: it was done elsewhere in the meantime.
+ */
+fun pinsForFired(
+    fired: List<ReminderAlert>,
+    known: Map<String, TodoistTask>,
+    knownFetchedAt: Long,
+    snapshots: Map<String, TodoistTask>,
+    zone: ZoneId,
+): List<Pin> = fired.mapNotNull { alert ->
+    val fetched = known[alert.taskId]
+    if (fetched != null && knownFetchedAt >= alert.fireAtMillis && occurrencePassed(alert.due, fetched, zone)) {
+        return@mapNotNull null
+    }
+    val task = fetched ?: snapshots[alert.taskId] ?: TodoistTask(id = alert.taskId, content = "Task")
+    Pin(taskId = alert.taskId, task = task, firedAtMillis = alert.fireAtMillis, firedDue = alert.due)
+}
+
+/**
+ * Whether delivering [newPins] rings: one of them pins a task that wasn't pinned yet, for a
+ * reminder less than [lateWindow] old. Older ones (e.g. the phone was off) pin silently.
+ */
+fun shouldRing(
+    newPins: List<Pin>,
+    alreadyPinned: Set<String>,
+    nowMillis: Long,
+    lateWindow: Duration = LATE_REMINDER_WINDOW,
+): Boolean = newPins.any { it.taskId !in alreadyPinned && nowMillis - it.firedAtMillis < lateWindow.inWholeMilliseconds }
+
+/**
+ * The ringing notification's title and text for [rung] (the tasks that newly pinned).
+ * LightOS shows Tasks with an asterisk while it's up; the words may not show anywhere.
+ */
+fun reminderNotificationText(rung: List<Pin>): Pair<String, String> {
+    val first = rung.firstOrNull() ?: return "Reminder" to "Reminder"
+    val title = plainText(taskTitle(first.task.content))
+    return if (rung.size == 1) title to "Reminder" else title to "and ${rung.size - 1} more reminder(s)"
+}
+
+/** While Tasks is open, it checks for due reminders at least this often. */
+val ON_SCREEN_CHECK_EVERY: Duration = 1.minutes
+
+/**
+ * How long Tasks, while open, waits before its next check: until the next scheduled fire time,
+ * but at most [ON_SCREEN_CHECK_EVERY] (a sync may add an earlier one) and at least a second.
+ */
+fun nextCheckDelayMillis(scheduledIds: Set<String>, nowMillis: Long): Long {
+    val cap = ON_SCREEN_CHECK_EVERY.inWholeMilliseconds
+    val next = scheduledIds.mapNotNull { ReminderAlert.parse(it)?.fireAtMillis }.filter { it > nowMillis }.minOrNull()
+    return ((next ?: (nowMillis + cap)) - nowMillis).coerceIn(1_000L, cap)
+}
 
 /**
  * A task pinned to the top of the list by a reminder (or snooze) that fired. [firedDue] is the
@@ -252,7 +308,7 @@ fun SnoozeMode.fixedOption(): SnoozeOption? = when (this) {
     SnoozeMode.OneHour -> SnoozeOption.OneHour
 }
 
-/** How often the background job syncs (a setting). */
+/** How often the background job fetches from Todoist (a setting). */
 enum class SyncInterval(val minutes: Int, val label: String) {
     FifteenMinutes(15, "15 minutes"),
     ThirtyMinutes(30, "30 minutes"),
@@ -263,6 +319,24 @@ enum class SyncInterval(val minutes: Int, val label: String) {
 
     companion object {
         val DEFAULT = OneHour
+        fun fromStorage(minutes: Int?) = entries.firstOrNull { it.minutes == minutes } ?: DEFAULT
+    }
+}
+
+/**
+ * How often the background job checks Tasks' schedule for reminders that came due, so how late
+ * one can ring while Tasks is closed (a setting). Local only: no network. Background jobs can't
+ * run more often than every 15 minutes. While Tasks is open it checks every minute instead.
+ */
+enum class ReminderCheckInterval(val minutes: Int, val label: String) {
+    FifteenMinutes(15, "15 minutes"),
+    ThirtyMinutes(30, "30 minutes"),
+    OneHour(60, "1 hour");
+
+    val duration: Duration get() = minutes.minutes
+
+    companion object {
+        val DEFAULT = FifteenMinutes
         fun fromStorage(minutes: Int?) = entries.firstOrNull { it.minutes == minutes } ?: DEFAULT
     }
 }

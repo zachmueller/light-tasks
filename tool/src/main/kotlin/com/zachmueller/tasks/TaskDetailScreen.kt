@@ -17,7 +17,6 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.viewModelScope
-import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.ui.LightBarButton
@@ -305,7 +304,7 @@ class TaskDetailScreen(
     private val onEdited: OnTaskEdited = { _, _ -> },
     /** The heading's circle: [TaskDetailResult.CompletedFromList] or [TaskDetailResult.UndoComplete], at once. */
     private val onMarkTap: OnDetailResult = { _, _ -> },
-) : LightScreen<TaskDetailOutcome, TaskDetailViewModel>(sealedActivity) {
+) : TasksScreen<TaskDetailOutcome, TaskDetailViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<TaskDetailViewModel>
         get() = TaskDetailViewModel::class.java

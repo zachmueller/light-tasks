@@ -10,7 +10,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.ui.LightBarButton
@@ -46,7 +45,7 @@ class PendingAddScreen(
     sealedActivity: SealedLightActivity,
     private val add: PendingAction.Add,
     private val lookups: Lookups,
-) : LightScreen<PendingAddResult, PendingAddViewModel>(sealedActivity) {
+) : TasksScreen<PendingAddResult, PendingAddViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<PendingAddViewModel>
         get() = PendingAddViewModel::class.java
