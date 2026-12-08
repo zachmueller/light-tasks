@@ -57,6 +57,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 // without ACCESS_NETWORK_STATE there's no status: failed requests still say "offline"
                 .catch { Log.w("HomeScreen", "no network status", it) },
             scheduleBackgroundFlush = { LightWork.enqueue(context, FLUSH_JOB_KEY) },
+            reopened = TasksOnScreen.reopened,
         )
     }
 
@@ -76,7 +77,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
 
         // reminders ring through a notification: ask once, when the list first shows (not over
         // the token editor), and only if LightOS would grant it (Settings can ask again)
-        val showingList = state.mode is TasksMode.Upcoming
+        val showingList = state.mode is TasksMode.TaskList
         LaunchedEffect(showingList, notificationPermission) {
             if (!showingList || notificationPermission == null) return@LaunchedEffect
             val store = ReminderStore(lightContext.dataStore)
@@ -84,6 +85,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             when (ringPermission()) {
                 RingPermission.NotAllowed -> {
                     store.setAskedForNotifications()
+                    TasksOnScreen.steppingOut()
                     notificationPermission.launch()
                 }
                 RingPermission.Allowed -> store.setAskedForNotifications()
@@ -95,17 +97,20 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
         LaunchedEffect(Unit) {
             viewModel.inputRequests.collect { request ->
                 when (request) {
-                    TextInputRequest.Token -> editText(
-                        title = "Todoist API Token",
-                        text = "",
-                        password = true,
-                        submitLabel = "SAVE",
-                        showBackButton = false,
-                    ) { result ->
-                        when (result) {
-                            is LightTextEditResult.Submitted -> viewModel.submitToken(result.text)
-                            // no token yet, so there's nothing to go back to
-                            else -> goBack()
+                    TextInputRequest.Token -> {
+                        TasksOnScreen.steppingOut()
+                        editText(
+                            title = "Todoist API Token",
+                            text = "",
+                            password = true,
+                            submitLabel = "SAVE",
+                            showBackButton = false,
+                        ) { result ->
+                            when (result) {
+                                is LightTextEditResult.Submitted -> viewModel.submitToken(result.text)
+                                // no token yet, so there's nothing to go back to
+                                else -> goBack()
+                            }
                         }
                     }
                 }
@@ -122,10 +127,15 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     // the token editor is open over this, so there's nothing to show
                     is TasksMode.TokenInput -> Unit
                     is TasksMode.Loading -> CenteredMessage(title = "Tasks", message = "Loading…")
-                    is TasksMode.Upcoming -> UpcomingContent(
+                    is TasksMode.TaskList -> TaskListContent(
                         sections = mode.sections,
-                        title = upcomingTitle(state.offline, state.toSync, state.refreshing),
-                        emptyMessage = if (state.offline) OFFLINE_EMPTY_MESSAGE else EMPTY_MESSAGE,
+                        title = homeTitle(state.view, state.offline, state.toSync, state.refreshing),
+                        onTitleTap = viewModel::toggleView,
+                        emptyMessage = when {
+                            state.offline -> OFFLINE_EMPTY_MESSAGE
+                            state.view == HomeView.Today -> TODAY_EMPTY_MESSAGE
+                            else -> EMPTY_MESSAGE
+                        },
                         onAdd = {
                             navigateTo({ AddTaskScreen(it, state.lookups) }) { draft -> viewModel.submitDraft(draft) }
                         },
@@ -180,12 +190,14 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
 }
 
 private const val EMPTY_MESSAGE = "Nothing scheduled.\nAdd a task to get started."
+private const val TODAY_EMPTY_MESSAGE = "Nothing due today.\nTap Today to see what's coming up."
 private const val OFFLINE_EMPTY_MESSAGE = "Nothing to show offline.\nTasks you add sync once you're connected."
 
 @Composable
-private fun UpcomingContent(
+private fun TaskListContent(
     sections: List<UpcomingSection>,
     title: String,
+    onTitleTap: () -> Unit,
     emptyMessage: String,
     onAdd: () -> Unit,
     onOpenProjects: () -> Unit,
@@ -195,7 +207,8 @@ private fun UpcomingContent(
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LightTopBar(
-            center = LightTopBarCenter.Text(title),
+            // switches between Today and Upcoming
+            center = LightTopBarCenter.Text(title, onClick = onTitleTap),
             modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
         )
 

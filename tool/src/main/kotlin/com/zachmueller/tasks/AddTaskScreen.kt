@@ -350,6 +350,7 @@ class EditTaskScreen(
 
 /** The title editor. [first]: the add form's opening prompt (NEXT), where backing out with nothing typed cancels. */
 private fun LightScreen<TaskDraft, AddTaskViewModel>.editFormTitle(viewModel: AddTaskViewModel, first: Boolean) {
+    TasksOnScreen.steppingOut()
     editText(
         title = "Task",
         text = viewModel.uiState.value.draft.title,
@@ -365,6 +366,7 @@ private fun LightScreen<TaskDraft, AddTaskViewModel>.editFormTitle(viewModel: Ad
 }
 
 private fun LightScreen<TaskDraft, AddTaskViewModel>.editFormDescription(viewModel: AddTaskViewModel) {
+    TasksOnScreen.steppingOut()
     editText(
         title = "Description",
         text = viewModel.uiState.value.draft.description,
@@ -375,6 +377,7 @@ private fun LightScreen<TaskDraft, AddTaskViewModel>.editFormDescription(viewMod
 }
 
 private fun LightScreen<TaskDraft, AddTaskViewModel>.newFormLabel(viewModel: AddTaskViewModel) {
+    TasksOnScreen.steppingOut()
     editText(title = "New label", text = "", singleLine = true, autoCapitalize = false, submitLabel = "ADD") { result ->
         if (result is LightTextEditResult.Submitted) viewModel.addLabel(result.text)
     }

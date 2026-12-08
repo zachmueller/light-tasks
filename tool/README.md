@@ -4,7 +4,9 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
 
 ## Scope (v1)
 
-1. **Upcoming view** (home screen): overdue tasks first, then everything due in the next
+1. **Today / Upcoming** (home screen): Tasks opens on **Today** by default (REMINDERS, NOT
+   SYNCED, overdue and today's tasks; see Today view). Tap the title to switch to **Upcoming**:
+   overdue tasks first, then everything due in the next
    30 days, grouped by day ("Today", "Tomorrow", "Fri, Jul 10", …). Within a day, all-day
    tasks come before timed ones, timed ones sort by time. A timed row reads `5:00pm: Title`
    (compact lowercase time, then a colon); the detail screen and add form keep "5:00 PM".
@@ -21,6 +23,38 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
    of a project's tasks, dated or not, grouped by section (see below).
 
 Undated tasks don't show on Upcoming; they're in their project (Projects).
+
+## Today view (built 2026-12-09)
+
+Goal: open on what needs doing today, with the 30-day Upcoming list a tap away.
+
+### Behavior
+
+- **Two views of one list**: **Today** shows the REMINDERS pins (whatever their tasks' dates),
+  NOT SYNCED adds, and the Overdue and Today sections. **Upcoming** is that plus every day up to
+  30 days ahead (as before). Rows, marks and everything else behave the same in both.
+- **Tap the title** ("Today" / "Upcoming") to switch. The title keeps its status:
+  "Today (offline)", "Today · 2 to sync", "Today…".
+- **Setting "Default view"** (Today, the default / Upcoming): the view Tasks opens on.
+  Changing it switches the list straight away.
+- **Each time you open Tasks** it shows the default view again, whichever one you left it on:
+  after another tool, the home button or the screen going off. Going into a task, the add form,
+  Projects or Settings and coming back keeps the view you picked, and so does coming back
+  from the keyboard or a permission page.
+- Empty Today: "Nothing due today. Tap Today to see what's coming up."
+
+### How it's built
+
+- `HomeView` and `tasksInView()` in `TodoistUpcoming.kt` (pure, unit-tested in HomeViewTest):
+  Today keeps tasks due on or before today in the phone's zone. The REMINDERS and NOT SYNCED
+  sections are built apart, so they're never filtered.
+- `TasksUiState.view`; `TasksViewModel.toggleView()`. The stored setting
+  (`setting_home_view` in `ReminderStore`) is read before the first render, so the other view
+  never flashes up.
+- "Opening Tasks again" is `TasksOnScreen.reopened` (an `OpenTracker`): Tasks coming back
+  on screen after `onAppPause`. LightOS's keyboard is a separate full-screen app, so typing would
+  count too: every `editText` and permission launch calls `TasksOnScreen.steppingOut()` first,
+  and the next return doesn't count. Call it before any new `editText`.
 
 ## Tasks assigned to others (built 2026-12-07)
 
@@ -529,7 +563,8 @@ opens. See "Ringing" below.
 
 ### Settings screen (new)
 
-Opened from a gear icon in the Upcoming bottom bar:
+Opened from a gear icon in the home screen's bottom bar:
+- Default view (Today / Upcoming): see Today view.
 - Snooze (ask each time / 15 min / 1 hour)
 - Check reminders every (15 min / 30 min / 1 hour): how often the background fetches tasks and
   reminders and rings what's due, so how late a reminder can ring while Tasks is closed.

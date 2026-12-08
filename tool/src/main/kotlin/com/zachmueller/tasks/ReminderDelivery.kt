@@ -15,10 +15,13 @@ import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.checkPermission
 import com.thelightphone.sdk.shared.LightServiceMethod
 import com.thelightphone.sdk.shared.getOrNull
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -103,12 +106,22 @@ object TasksOnScreen {
     private val _visible = MutableStateFlow(false)
     val visible: StateFlow<Boolean> = _visible.asStateFlow()
 
+    private val opens = OpenTracker()
+
+    /** See [OpenTracker.reopened]. */
+    val reopened: Flow<Unit> get() = opens.reopened
+
+    /** See [OpenTracker.steppingOut]: call it right before `editText` or a permission launch. */
+    fun steppingOut() = opens.steppingOut()
+
     fun shown(context: SealedLightContext) {
+        opens.shown()
         _visible.value = true
         clearAsterisk(context)
     }
 
     fun left(context: SealedLightContext) {
+        opens.left()
         _visible.value = false
         clearAsterisk(context)
     }
@@ -183,4 +196,39 @@ val checkRemindersJob: LightJobHandler = { ctx, _ ->
         api.close()
     }
     LightJobResult.Success(emptyMap(), null, null)
+}
+
+/**
+ * Tells Tasks being opened again apart from Tasks coming back from a trip it sent the user on
+ * itself (the keyboard app, a LightOS permission page). Main thread only.
+ */
+class OpenTracker {
+    // counts the reopens, so each one is a new value
+    private val opens = MutableStateFlow(0)
+    private var onScreen = false
+    private var everShown = false
+    private var steppedOut = false
+
+    /**
+     * Each time the user comes back to Tasks after leaving it (another tool, the home button, the
+     * screen going off), from when it's collected. Coming back from [steppingOut] doesn't count.
+     */
+    val reopened: Flow<Unit> = opens.drop(1).map { }
+
+    /** Tasks is about to send the user to the keyboard app or a permission page. */
+    fun steppingOut() {
+        steppedOut = true
+    }
+
+    fun shown() {
+        if (!onScreen && everShown && !steppedOut) opens.value++
+        onScreen = true
+        everShown = true
+        // also when Tasks never left: the SDK's own keyboard, used when there's no keyboard app
+        steppedOut = false
+    }
+
+    fun left() {
+        onScreen = false
+    }
 }

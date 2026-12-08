@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -37,12 +38,14 @@ sealed class TasksMode {
     /** Fetching with nothing cached to show yet. */
     data object Loading : TasksMode()
 
-    /** The Upcoming view: the REMINDERS section (if any pins) then the day sections. */
-    data class Upcoming(val sections: List<UpcomingSection>) : TasksMode()
+    /** The list, in [TasksUiState.view]: the REMINDERS section (if any pins) then the day sections. */
+    data class TaskList(val sections: List<UpcomingSection>) : TasksMode()
 }
 
 data class TasksUiState(
     val mode: TasksMode = TasksMode.Loading,
+    /** Today or Upcoming: the "Default view" setting's on opening Tasks, switched by tapping the title. */
+    val view: HomeView = HomeView.DEFAULT,
     val refreshing: Boolean = false,
     val errorModal: String? = null,
     /** Project id → name, for the detail screen. May be empty if projects couldn't be fetched. */
@@ -68,17 +71,14 @@ internal const val EMPTY_TOKEN_MESSAGE = "Please enter your Todoist API token."
 
 private const val TAG = "TasksViewModel"
 
-// how far ahead Upcoming reaches (its filter is "overdue | 30 days")
-private const val UPCOMING_DAYS = 30L
-
 /**
- * Opening Tasks, or coming back to Upcoming, within this of the last fetch (this screen's or the
+ * Opening Tasks, or coming back to the list, within this of the last fetch (this screen's or the
  * background sync's) doesn't fetch again. Adding, completing, editing etc. always do.
  */
 internal val REFRESH_THROTTLE = 1.minutes
 
 /**
- * Whether showing Upcoming at [nowMillis] should fetch: yes unless the last fetch
+ * Whether showing the list at [nowMillis] should fetch: yes unless the last fetch
  * ([lastFetchMillis], null if none is recorded) is under [REFRESH_THROTTLE] old. [mustCheck]
  * (something waits to be sent, or a pin needs checking) always fetches.
  */
@@ -95,6 +95,8 @@ class TasksViewModel(
     private val networkConnected: Flow<Boolean> = emptyFlow(),
     /** Enqueue the background flush job, so the queue gets sent even if Tasks is closed. */
     private val scheduleBackgroundFlush: () -> Unit = {},
+    /** Each time the user comes back to Tasks from elsewhere ([TasksOnScreen.reopened]). */
+    private val reopened: Flow<Unit> = emptyFlow(),
     private val api: TodoistApi = TodoistApi(),
     private val today: () -> LocalDate = LocalDate::now,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -141,6 +143,14 @@ class TasksViewModel(
     init {
         viewModelScope.launch { loadStoredState() }
         viewModelScope.launch {
+            // a new "Default view" setting shows at once; loadStoredState sets the first view
+            store.homeView.drop(1).collect(::setView)
+        }
+        viewModelScope.launch {
+            // opening Tasks again shows the default view, whichever one was left on screen
+            reopened.collect { setView(runCatching { store.homeView.first() }.getOrDefault(HomeView.DEFAULT)) }
+        }
+        viewModelScope.launch {
             store.pins.collect {
                 pins = it
                 render()
@@ -169,7 +179,7 @@ class TasksViewModel(
             networkConnected.collect { connected ->
                 if (!connected) {
                     _uiState.update { it.copy(offline = true) }
-                } else if (!first && token != null && _uiState.value.mode is TasksMode.Upcoming) {
+                } else if (!first && token != null && _uiState.value.mode is TasksMode.TaskList) {
                     // back online: send the queue and catch up (this also clears "offline")
                     refresh(showLoading = false)
                 }
@@ -194,11 +204,11 @@ class TasksViewModel(
             skipRefreshOnNextScreenShow = false
             return
         }
-        if (_uiState.value.mode is TasksMode.Upcoming) viewModelScope.launch { refreshUnlessFresh() }
+        if (_uiState.value.mode is TasksMode.TaskList) viewModelScope.launch { refreshUnlessFresh() }
     }
 
     /**
-     * Opening Tasks or coming back to Upcoming: fetch, unless the last fetch is under
+     * Opening Tasks or coming back to the list: fetch, unless the last fetch is under
      * [REFRESH_THROTTLE] old and nothing waits to be sent. If that fetch was the background
      * sync's, its copy is shown instead.
      */
@@ -221,6 +231,8 @@ class TasksViewModel(
 
     private suspend fun loadStoredState() {
         val prefs = runCatching { dataStore.data.first() }.getOrNull()
+        // before anything renders, so the other view never flashes up first
+        runCatching { store.homeView.first() }.onSuccess { view -> _uiState.update { it.copy(view = view) } }
         token = tokens.read()
         if (token == null) {
             askForToken()
@@ -378,6 +390,15 @@ class TasksViewModel(
         store.removePin(task.id)
     }
 
+    /** The title was tapped: show the other view, until Tasks is next opened. */
+    fun toggleView() = setView(_uiState.value.view.other)
+
+    private fun setView(view: HomeView) {
+        if (_uiState.value.view == view) return
+        _uiState.update { it.copy(view = view) }
+        render()
+    }
+
     fun dismissError() {
         _uiState.update { it.copy(errorModal = null) }
         reopenOnDismiss?.let {
@@ -396,7 +417,7 @@ class TasksViewModel(
             .getOrDefault(emptyList())
         if (added.isEmpty()) return
         pinsToCheck = true
-        if (token != null && _uiState.value.mode is TasksMode.Upcoming) refresh(showLoading = false, again = true)
+        if (token != null && _uiState.value.mode is TasksMode.TaskList) refresh(showLoading = false, again = true)
     }
 
     /**
@@ -514,13 +535,14 @@ class TasksViewModel(
         val me = _uiState.value.lookups.user?.id
         val latest = shown.associateBy { it.id }
         val reminderSection = buildReminderSection(pinsShownInUpcoming(pins, latest, me), latest, today, zone)
-        val mine = shown.filterNot { isAssignedToOthers(it, me) }
+        // Today keeps REMINDERS and NOT SYNCED whatever their dates, and the overdue and today sections
+        val mine = tasksInView(shown.filterNot { isAssignedToOthers(it, me) }, _uiState.value.view, today, zone)
         val sections = markPendingCompletions(
             listOfNotNull(reminderSection, buildNotSyncedSection(pending)) + buildUpcomingSections(mine, today, zone),
             pending,
         )
         _uiState.update {
-            it.copy(mode = TasksMode.Upcoming(sections), pinnedTaskIds = pins.map { pin -> pin.taskId }.toSet())
+            it.copy(mode = TasksMode.TaskList(sections), pinnedTaskIds = pins.map { pin -> pin.taskId }.toSet())
         }
     }
 

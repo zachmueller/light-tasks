@@ -187,10 +187,10 @@ class OfflineQueueTest {
 
     @Test
     fun titleSaysOfflineThenPendingCountThenRefreshing() {
-        assertEquals("Upcoming (offline)", upcomingTitle(offline = true, toSync = 2, refreshing = true))
-        assertEquals("Upcoming · 2 to sync", upcomingTitle(offline = false, toSync = 2, refreshing = true))
-        assertEquals("Upcoming…", upcomingTitle(offline = false, toSync = 0, refreshing = true))
-        assertEquals("Upcoming", upcomingTitle(offline = false, toSync = 0, refreshing = false))
+        assertEquals("Upcoming (offline)", homeTitle(HomeView.Upcoming, offline = true, toSync = 2, refreshing = true))
+        assertEquals("Upcoming · 2 to sync", homeTitle(HomeView.Upcoming, offline = false, toSync = 2, refreshing = true))
+        assertEquals("Upcoming…", homeTitle(HomeView.Upcoming, offline = false, toSync = 0, refreshing = true))
+        assertEquals("Upcoming", homeTitle(HomeView.Upcoming, offline = false, toSync = 0, refreshing = false))
     }
 
     @Test

@@ -227,10 +227,10 @@ fun markPendingCompletions(sections: List<UpcomingSection>, pending: List<Pendin
     }
 }
 
-/** The Upcoming title: offline beats a pending count, which beats the refreshing ellipsis. */
-fun upcomingTitle(offline: Boolean, toSync: Int, refreshing: Boolean): String = when {
-    offline -> "Upcoming (offline)"
-    toSync > 0 -> "Upcoming · $toSync to sync"
-    refreshing -> "Upcoming…"
-    else -> "Upcoming"
+/** The home screen's title ("Today" / "Upcoming"): offline beats a pending count, which beats the refreshing ellipsis. */
+fun homeTitle(view: HomeView, offline: Boolean, toSync: Int, refreshing: Boolean): String = when {
+    offline -> "${view.label} (offline)"
+    toSync > 0 -> "${view.label} · $toSync to sync"
+    refreshing -> "${view.label}…"
+    else -> view.label
 }

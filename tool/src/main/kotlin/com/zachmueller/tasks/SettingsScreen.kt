@@ -57,6 +57,8 @@ class SettingsViewModel(
         store.snoozeMode.stateIn(viewModelScope, SharingStarted.Eagerly, SnoozeMode.DEFAULT)
     val syncInterval: StateFlow<SyncInterval> =
         store.syncInterval.stateIn(viewModelScope, SharingStarted.Eagerly, SyncInterval.DEFAULT)
+    val homeView: StateFlow<HomeView> =
+        store.homeView.stateIn(viewModelScope, SharingStarted.Eagerly, HomeView.DEFAULT)
     val checkInterval: StateFlow<ReminderCheckInterval> =
         store.checkInterval.stateIn(viewModelScope, SharingStarted.Eagerly, ReminderCheckInterval.DEFAULT)
 
@@ -71,6 +73,10 @@ class SettingsViewModel(
 
     var tokenChanged = false
         private set
+
+    fun cycleHomeView() {
+        viewModelScope.launch { store.setHomeView(homeView.value.other) }
+    }
 
     fun cycleSnoozeMode() {
         viewModelScope.launch { store.setSnoozeMode(snoozeMode.value.next(SnoozeMode.entries)) }
@@ -124,6 +130,7 @@ class SettingsScreen(sealedActivity: SealedLightActivity) :
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
+        val homeView by viewModel.homeView.collectAsState()
         val snoozeMode by viewModel.snoozeMode.collectAsState()
         val syncInterval by viewModel.syncInterval.collectAsState()
         val checkInterval by viewModel.checkInterval.collectAsState()
@@ -146,6 +153,7 @@ class SettingsScreen(sealedActivity: SealedLightActivity) :
                     modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                 )
                 Column(modifier = Modifier.padding(horizontal = 1f.gridUnitsAsDp())) {
+                    SettingRow(label = "Default view", value = homeView.label, onClick = viewModel::cycleHomeView)
                     SettingRow(label = "Snooze", value = snoozeMode.label, onClick = viewModel::cycleSnoozeMode)
                     SettingRow(
                         label = "Check reminders every",
@@ -155,9 +163,13 @@ class SettingsScreen(sealedActivity: SealedLightActivity) :
                     SettingRow(label = "Sync every", value = syncInterval.label, onClick = viewModel::cycleSyncInterval)
                     SettingRow(label = "Reminder sound", value = ringPermission.settingLabel) {
                         // only asked when LightOS would grant it: blocked, it shows a page you can't leave
-                        if (ringPermission == RingPermission.NotAllowed) notificationPermission?.launch()
+                        if (ringPermission == RingPermission.NotAllowed && notificationPermission != null) {
+                            TasksOnScreen.steppingOut()
+                            notificationPermission.launch()
+                        }
                     }
                     SettingRow(label = "Todoist token", value = "Change") {
+                        TasksOnScreen.steppingOut()
                         editText(
                             title = "Todoist API Token",
                             text = "",

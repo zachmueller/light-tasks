@@ -95,6 +95,38 @@ fun buildUpcomingSections(
 }
 
 /**
+ * Which list the home screen shows. Tapping its title switches between them; Tasks opens on the
+ * "Default view" setting's choice each time.
+ */
+enum class HomeView(val storageValue: String, val label: String) {
+    /** REMINDERS, NOT SYNCED, Overdue and Today only. */
+    Today("today", "Today"),
+
+    /** Today plus every day up to [UPCOMING_DAYS] ahead. */
+    Upcoming("upcoming", "Upcoming");
+
+    val other: HomeView get() = if (this == Today) Upcoming else Today
+
+    companion object {
+        val DEFAULT = Today
+        fun fromStorage(value: String?) = entries.firstOrNull { it.storageValue == value } ?: DEFAULT
+    }
+}
+
+/** How far ahead Upcoming reaches (its filter is "overdue | 30 days"). */
+internal const val UPCOMING_DAYS = 30L
+
+/** The tasks [view] lists by day: for Today, those due today or overdue; for Upcoming, all. */
+fun tasksInView(tasks: List<TodoistTask>, view: HomeView, today: LocalDate, zone: ZoneId): List<TodoistTask> =
+    when (view) {
+        HomeView.Upcoming -> tasks
+        HomeView.Today -> tasks.filter { task ->
+            val date = task.due?.let { parseDueDate(it.date, zone) }?.first
+            date != null && !date.isAfter(today)
+        }
+    }
+
+/**
  * True when [task] is explicitly assigned to someone other than [myUserId] (the user whose token
  * this is). Upcoming hides such tasks, as Todoist's own Upcoming does; everywhere else shows them.
  * Unassigned tasks always count as the user's, and so does everything while [myUserId] isn't

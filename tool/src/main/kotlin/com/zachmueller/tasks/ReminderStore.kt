@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
@@ -107,6 +108,12 @@ class ReminderStore(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[CHECK_MINUTES] = interval.minutes }
     }
 
+    val homeView: Flow<HomeView> = dataStore.data.map { HomeView.fromStorage(it[HOME_VIEW]) }.distinctUntilChanged()
+
+    suspend fun setHomeView(view: HomeView) {
+        dataStore.edit { it[HOME_VIEW] = view.storageValue }
+    }
+
     /**
      * The account's automatic reminder minutes (null: off) and user id, as last fetched; null
      * if never fetched.
@@ -142,6 +149,7 @@ class ReminderStore(private val dataStore: DataStore<Preferences>) {
         val SYNC_MINUTES = intPreferencesKey("setting_sync_minutes")
         val SCHEDULE_JSON = stringPreferencesKey("reminder_schedule_json")
         val CHECK_MINUTES = intPreferencesKey("setting_check_minutes")
+        val HOME_VIEW = stringPreferencesKey("setting_home_view")
         val ASKED_NOTIFICATIONS = booleanPreferencesKey("asked_post_notifications")
         val AUTO_REMINDER_MINUTES = intPreferencesKey("todoist_auto_reminder_minutes")
         val USER_ID = stringPreferencesKey("todoist_user_id")
