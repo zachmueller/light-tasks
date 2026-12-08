@@ -87,7 +87,12 @@ dependencies {
  * that the tool was (re)installed.
  *
  * Usage: ./gradlew :tool:uploadTool -Pdevice.ip=192.168.1.42 -Pdevice.token=<hex signing key> \
- * [-Pdevice.port=54449] [-Pdevice.timeoutSeconds=60]
+ * [-Pdevice.port=54449] [-Pdevice.timeoutSeconds=60] [-Pdevice.scheme=https]
+ *
+ * LightOS 610+ over USB ("Tool Manager" tether mode, a USB network link): plain HTTP straight to
+ * the phone's tether address, e.g. -Pdevice.ip=169.254.99.252 -Pdevice.port=54448
+ * -Pdevice.scheme=http. The key is the "#..." part of the tool_manager url LightOS logs
+ * (`adb logcat -d -s DeviceServices:D`).
  *
  * device.token must be one of the device's HMAC signing keys, hex-encoded - either its primaryKey
  * (shown in the Tool Manager URL, e.g. "...#abc123") or a key minted/persisted under the
@@ -103,6 +108,9 @@ abstract class UploadToolTask : DefaultTask() {
     @get:Internal abstract val ipAddress: Property<String>
 
     @get:Internal abstract val port: Property<Int>
+
+    /** "https" (Wi-Fi, via the *.my.local-ip.co hostname) or "http" (USB tether, straight to the IP). */
+    @get:Internal abstract val scheme: Property<String>
 
     @get:Internal abstract val token: Property<String>
 
@@ -137,7 +145,10 @@ abstract class UploadToolTask : DefaultTask() {
 
     private fun localIpHost(ip: String) = "${ip.replace(".", "-")}.my.local-ip.co"
 
-    private fun baseUrl() = "https://${localIpHost(ipAddress.get())}:${port.get()}"
+    private fun baseUrl() = when (scheme.get()) {
+        "http" -> "http://${ipAddress.get()}:${port.get()}"
+        else -> "https://${localIpHost(ipAddress.get())}:${port.get()}"
+    }
 
     // The server has no idea what an "Authorization: Bearer" header is - every /api/ request
     // must instead be signed with HMAC-SHA256 over "method\npath\ntimestampMillis", keyed by the
@@ -288,6 +299,7 @@ tasks.register<UploadToolTask>("uploadTool") {
     )
     ipAddress.set(providers.gradleProperty("device.ip").orElse("127.0.0.1"))
     port.set(providers.gradleProperty("device.port").map { it.toInt() }.orElse(54449))
+    scheme.set(providers.gradleProperty("device.scheme").orElse("https"))
     token.set(providers.gradleProperty("device.token"))
     timeoutSeconds.set(
         providers.gradleProperty("device.timeoutSeconds").map { it.toLong() }.orElse(60L)
