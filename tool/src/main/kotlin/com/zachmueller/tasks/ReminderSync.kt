@@ -55,7 +55,7 @@ class ReminderSync(
             notifications.schedule(
                 id = alert.alertId,
                 triggerAtMillis = alert.fireAtMillis,
-                title = taskTitle(task.content),
+                title = plainText(taskTitle(task.content)),
                 text = task.due?.let { formatDueDetail(it, LocalDate.now(zone), zone) }?.let { "Due $it" } ?: "Reminder",
             )
         }
@@ -66,15 +66,24 @@ class ReminderSync(
         prunePins(token, tasksById)
     }
 
-    /** Drop pins whose task was completed or deleted elsewhere; refresh the rest. */
+    /**
+     * Drop pins whose task was completed or deleted elsewhere, or moved on from the date its
+     * reminder fired for (a repeating task completed elsewhere stays open, at its next date);
+     * refresh the rest.
+     */
     private suspend fun prunePins(token: String, known: Map<String, TodoistTask>) {
         val pins = store.currentPins()
         if (pins.isEmpty()) return
+        val zone = zone()
         val latest = mutableMapOf<String, TodoistTask>()
         val gone = mutableSetOf<String>()
         pins.forEach { pin ->
             val task = known[pin.taskId] ?: api.getTask(token, pin.taskId).getOrElse { return@forEach }
-            if (task == null || task.checked) gone += pin.taskId else latest[pin.taskId] = task
+            if (task != null && !task.checked && !occurrencePassed(pin.firedDue, task, zone)) {
+                latest[pin.taskId] = task
+            } else {
+                gone += pin.taskId
+            }
         }
         store.refreshPins(latest, gone)
     }
@@ -106,12 +115,17 @@ val syncRemindersJob: LightJobHandler = { ctx, _ ->
         try {
             // send what was queued offline first, so the fetch reflects it
             OfflineSync.flush(PendingActionStore(ctx.dataStore), api, token)
+            val fetchedAt = System.currentTimeMillis()
             val tasks = api.getUpcomingTasks(token).getOrNull()
             if (tasks == null) {
                 LightJobResult.Retry
             } else {
                 runCatching {
-                    ctx.dataStore.edit { it[TodoistPreferences.TASKS_JSON] = Json.encodeToString(tasks) }
+                    ctx.dataStore.edit {
+                        it[TodoistPreferences.TASKS_JSON] = Json.encodeToString(tasks)
+                        // opening Tasks within a minute of this shows this copy without refetching
+                        it[TodoistPreferences.LAST_FETCH_MILLIS] = fetchedAt
+                    }
                 }
                 val synced = ReminderSync(ReminderStore(ctx.dataStore), ctx.notifications, api).sync(token, tasks)
                 synced.exceptionOrNull()?.let { Log.w(TAG, "background reminder sync failed", it) }

@@ -5,6 +5,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.hours
@@ -82,6 +83,78 @@ class RemindersTest {
         assertNull(ReminderAlert.parse("ui-demo"))
         assertNull(ReminderAlert.parse("r|only|three"))
         assertNull(ReminderAlert.parse("s|t1|notanumber"))
+    }
+
+    @Test
+    fun alertIdsCarryTheTasksDueDateAndOlderIdsStillParse() {
+        val reminder = ReminderAlert.Reminder("r1", "t1", 1234L, due = "2026-07-08T17:00:00")
+        val noDue = ReminderAlert.Reminder("r1", "t1", 1234L, due = "")
+        val snooze = ReminderAlert.Snooze("t1", 5678L, due = "2026-07-08")
+        listOf(reminder, noDue, snooze).forEach { assertEquals(it, ReminderAlert.parse(it.alertId)) }
+        assertEquals("r|r1|t1|1234|2026-07-08T17:00:00", reminder.alertId)
+        // ids from before the due date was kept: unknown, not "no date"
+        assertNull(ReminderAlert.parse("r|r1|t1|1234")!!.due)
+        assertNull(ReminderAlert.parse("s|t1|5678")!!.due)
+        // the fired key leaves the date out
+        assertEquals("r|r1|t1|1234", reminder.firedKey)
+        assertEquals(ReminderAlert.Reminder("r1", "t1", 1234L).firedKey, reminder.firedKey)
+    }
+
+    @Test
+    fun plannedAlertsRecordTheTasksDueDate() {
+        val tasks = listOf(task("a", "2026-07-08T17:00:00"), task("b", null)).associateBy { it.id }
+        val planned = planReminderAlerts(
+            listOf(relative("r1", "a", 60), absolute("r2", "b", "2026-07-08T15:00:00")),
+            tasks, now, alreadyFired = emptySet(), zone = utc,
+        )
+        assertEquals(listOf("2026-07-08T17:00:00", ""), planned.map { it.alert.due })
+    }
+
+    @Test
+    fun aFiredReminderDoesNotFireAgainWhenOnlyTheTasksDateChanged() {
+        // an absolute reminder fired, then the task was moved: same reminder, same time
+        val fired = ReminderAlert.Reminder("r1", "a", millis("2026-07-08T11:00:00"), due = "2026-07-08").alertId
+        val moved = mapOf("a" to task("a", "2026-07-10"))
+        val planned = planReminderAlerts(listOf(absolute("r1", "a", "2026-07-08T11:00:00")), moved, now, setOf(fired), utc)
+        assertEquals(emptyList(), planned)
+    }
+
+    // ---- an occurrence moving on (completed or rescheduled elsewhere)
+
+    @Test
+    fun aRepeatingTaskCompletedElsewhereHasPassedItsOccurrence() {
+        // the reminder fired for today's 5pm; Todoist now has it at tomorrow's
+        val next = task("a", "2026-07-09T17:00:00").let { it.copy(due = it.due!!.copy(isRecurring = true)) }
+        assertTrue(occurrencePassed("2026-07-08T17:00:00", next, utc))
+        assertTrue(occurrencePassed("2026-07-08", task("a", "2026-07-09"), utc))
+    }
+
+    @Test
+    fun theSameDateHasNotPassed() {
+        assertFalse(occurrencePassed("2026-07-08T17:00:00", task("a", "2026-07-08T17:00:00"), utc))
+        assertFalse(occurrencePassed("2026-07-08", task("a", "2026-07-08"), utc))
+        assertFalse(occurrencePassed("", task("a", null), utc))
+        // the same moment written differently
+        assertFalse(occurrencePassed("2026-07-08T17:00", task("a", "2026-07-08T17:00:00"), utc))
+    }
+
+    @Test
+    fun aNewTimeOrADateAddedOrRemovedHasPassed() {
+        assertTrue(occurrencePassed("2026-07-08T17:00:00", task("a", "2026-07-08T18:00:00"), utc))
+        assertTrue(occurrencePassed("", task("a", "2026-07-08"), utc))
+        assertTrue(occurrencePassed("2026-07-08", task("a", null), utc))
+    }
+
+    @Test
+    fun anUnknownFiredDateNeverPasses() {
+        assertFalse(occurrencePassed(null, task("a", "2026-07-09"), utc))
+    }
+
+    @Test
+    fun pinsSavedBeforeFiredDueExistStillLoad() {
+        val old = """[{"taskId":"a","task":{"id":"a","content":"Old"},"firedAtMillis":5}]"""
+        val pins = Json { ignoreUnknownKeys = true }.decodeFromString<List<Pin>>(old)
+        assertNull(pins.single().firedDue)
     }
 
     // ---- planning

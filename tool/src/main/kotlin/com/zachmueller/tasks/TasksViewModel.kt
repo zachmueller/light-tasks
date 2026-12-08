@@ -77,6 +77,23 @@ private const val TAG = "TasksViewModel"
 // how far ahead Upcoming reaches (its filter is "overdue | 30 days")
 private const val UPCOMING_DAYS = 30L
 
+/**
+ * Opening Tasks, or coming back to Upcoming, within this of the last fetch (this screen's or the
+ * background sync's) doesn't fetch again. Adding, completing, editing etc. always do.
+ */
+internal val REFRESH_THROTTLE = 1.minutes
+
+/**
+ * Whether showing Upcoming at [nowMillis] should fetch: yes unless the last fetch
+ * ([lastFetchMillis], null if none is recorded) is under [REFRESH_THROTTLE] old. [mustCheck]
+ * (something waits to be sent, or a pin needs checking) always fetches.
+ */
+internal fun refreshDueOnShow(nowMillis: Long, lastFetchMillis: Long?, mustCheck: Boolean): Boolean {
+    if (mustCheck || lastFetchMillis == null) return true
+    // a clock set back makes the age negative: fetch rather than trust it
+    return nowMillis - lastFetchMillis !in 0..<REFRESH_THROTTLE.inWholeMilliseconds
+}
+
 // a pin only buzzes if its alert is this fresh; catching up on old ones when Tasks opens is silent
 private val BUZZ_FRESHNESS = 2.minutes
 
@@ -120,6 +137,10 @@ class TasksViewModel(
 
     // what the list is built from; null until something (cache or network) has loaded
     private var tasks: List<TodoistTask>? = null
+    // when the fetch behind [tasks] was made (0: unknown), to tell if the background sync's is newer
+    private var tasksFetchedAt = 0L
+    // new pins that no fetch has checked yet (completed or moved on elsewhere since they fired)
+    private var pinsToCheck = false
     private var pins: List<Pin> = emptyList()
     private var pending: List<PendingAction> = emptyList()
     // completions taken back with UNDO: leaving the queue doesn't mean they were sent
@@ -192,7 +213,29 @@ class TasksViewModel(
             skipRefreshOnNextScreenShow = false
             return
         }
-        if (_uiState.value.mode is TasksMode.Upcoming) refresh(showLoading = false)
+        if (_uiState.value.mode is TasksMode.Upcoming) viewModelScope.launch { refreshUnlessFresh() }
+    }
+
+    /**
+     * Opening Tasks or coming back to Upcoming: fetch, unless the last fetch is under
+     * [REFRESH_THROTTLE] old and nothing waits to be sent. If that fetch was the background
+     * sync's, its copy is shown instead.
+     */
+    private suspend fun refreshUnlessFresh() {
+        if (token == null) return
+        val prefs = runCatching { dataStore.data.first() }.getOrNull()
+        val lastFetch = prefs?.get(TodoistPreferences.LAST_FETCH_MILLIS)
+        val unsent = runCatching { queue.current() }.getOrDefault(emptyList()).any { it.sendable }
+        if (refreshDueOnShow(clock(), lastFetch, mustCheck = unsent || pinsToCheck)) {
+            return refresh(showLoading = false)
+        }
+        if (lastFetch != null && lastFetch > tasksFetchedAt) {
+            prefs[TodoistPreferences.TASKS_JSON]?.let(::decodeTasks)?.let {
+                tasksFetchedAt = lastFetch
+                showTasks(it)
+            }
+        }
+        Log.d(TAG, "not refreshing: last fetch ${(clock() - (lastFetch ?: 0)) / 1000}s ago")
     }
 
     override fun onScreenHide(screen: SimpleLightScreen<Unit>) {
@@ -218,8 +261,9 @@ class TasksViewModel(
         // show cached tasks immediately (works offline), then refresh over them
         val cached = prefs?.get(TodoistPreferences.TASKS_JSON)?.let(::decodeTasks)
         if (cached != null) {
+            tasksFetchedAt = prefs[TodoistPreferences.LAST_FETCH_MILLIS] ?: 0L
             showTasks(cached)
-            refresh(showLoading = false)
+            refreshUnlessFresh()
         } else {
             refresh(showLoading = true)
         }
@@ -352,13 +396,13 @@ class TasksViewModel(
     }
 
     private suspend fun snooze(task: TodoistTask, untilMillis: Long) {
-        val alert = ReminderAlert.Snooze(task.id, untilMillis)
+        val alert = ReminderAlert.Snooze(task.id, untilMillis, alertDue(task))
         store.putAlertTasks(listOf(task), replace = false)
         runCatching {
             notifications.schedule(
                 id = alert.alertId,
                 triggerAtMillis = untilMillis,
-                title = taskTitle(task.content),
+                title = plainText(taskTitle(task.content)),
                 text = "Snoozed reminder",
             )
         }.onFailure { Log.e(TAG, "could not schedule snooze", it) }
@@ -387,9 +431,15 @@ class TasksViewModel(
         val known = tasks.orEmpty().associateBy { it.id }
         val snapshots = store.alertTasks()
         val alreadyPinned = pins.map { it.taskId }.toSet()
-        val newPins = fired.map { alert ->
-            val task = known[alert.taskId] ?: snapshots[alert.taskId] ?: TodoistTask(id = alert.taskId, content = "Task")
-            Pin(taskId = alert.taskId, task = task, firedAtMillis = alert.fireAtMillis)
+        val zone = zone()
+        val newPins = fired.mapNotNull { alert ->
+            val fetched = known[alert.taskId]
+            // fetched since it fired and already moved on (done elsewhere): nothing to remind of
+            if (fetched != null && tasksFetchedAt >= alert.fireAtMillis && occurrencePassed(alert.due, fetched, zone)) {
+                return@mapNotNull null
+            }
+            val task = fetched ?: snapshots[alert.taskId] ?: TodoistTask(id = alert.taskId, content = "Task")
+            Pin(taskId = alert.taskId, task = task, firedAtMillis = alert.fireAtMillis, firedDue = alert.due)
         }
         store.addPins(newPins)
         store.markFired(fired.map { it.alertId }, now)
@@ -399,7 +449,12 @@ class TasksViewModel(
         if (fresh && newPins.any { it.taskId !in alreadyPinned }) {
             runCatching { vibrator.vibrate(REMINDER_BUZZ, LightVibrationUsage.Alarm) }
         }
-        Log.d(TAG, "pinned ${fired.size} fired alert(s)")
+        Log.d(TAG, "pinned ${newPins.size} of ${fired.size} fired alert(s)")
+        // it may have been completed elsewhere since it fired: check now, whenever the last fetch was
+        if (newPins.any { it.taskId !in alreadyPinned }) {
+            pinsToCheck = true
+            if (token != null && _uiState.value.mode is TasksMode.Upcoming) refresh(showLoading = false, again = true)
+        }
     }
 
     /**
@@ -426,13 +481,18 @@ class TasksViewModel(
     private suspend fun refreshOnce(currentToken: String, showLoading: Boolean) {
         if (showLoading) setMode(TasksMode.Loading)
         _uiState.update { it.copy(refreshing = true) }
+        // this fetch checks the pins there are now; any added later wait for the next
+        val checkingPins = pinsToCheck
+        pinsToCheck = false
 
         // what's sent leaves the list through the queue's collector (see init)
         val flushed = OfflineSync.flush(queue, api, currentToken)
         if (flushed.stoppedBy == SendFailure.TokenRejected) {
+            pinsToCheck = pinsToCheck || checkingPins
             _uiState.update { it.copy(refreshing = false) }
             return handleError(InvalidTokenException())
         }
+        val fetchedAt = clock()
 
         val fetched = coroutineScope {
             // projects, labels etc. are a nice-to-have: their failure never fails the refresh
@@ -448,16 +508,22 @@ class TasksViewModel(
         }
         fetched.fold(
             onSuccess = { list ->
-                persistTasks(list)
+                persistTasks(list, fetchedAt)
+                tasksFetchedAt = fetchedAt
                 showTasks(list)
                 // a fetch got through, so we're online, whatever an earlier send hit
                 _uiState.update { it.copy(offline = false) }
                 // reminders never block or fail the list; late ones fire straight away
                 reminderSync.sync(currentToken, list)
-                    .onFailure { Log.w(TAG, "reminder sync failed", it) }
+                    .onFailure {
+                        Log.w(TAG, "reminder sync failed", it)
+                        // the pins weren't checked
+                        pinsToCheck = pinsToCheck || checkingPins
+                    }
                 _uiState.update { it.copy(refreshing = false) }
             },
             onFailure = { error ->
+                pinsToCheck = pinsToCheck || checkingPins
                 _uiState.update { it.copy(refreshing = false) }
                 handleError(error)
             },
@@ -555,9 +621,12 @@ class TasksViewModel(
         runCatching { tokens.save(value) }.onFailure { Log.w(TAG, "couldn't save the token", it) }
     }
 
-    private suspend fun persistTasks(tasks: List<TodoistTask>) {
+    private suspend fun persistTasks(tasks: List<TodoistTask>, fetchedAt: Long) {
         runCatching {
-            dataStore.edit { prefs -> prefs[TodoistPreferences.TASKS_JSON] = json.encodeToString(tasks) }
+            dataStore.edit { prefs ->
+                prefs[TodoistPreferences.TASKS_JSON] = json.encodeToString(tasks)
+                prefs[TodoistPreferences.LAST_FETCH_MILLIS] = fetchedAt
+            }
         }
     }
 

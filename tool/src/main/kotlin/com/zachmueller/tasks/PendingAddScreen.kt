@@ -80,8 +80,8 @@ class PendingAddScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 1f.gridUnitsAsDp()),
                     ) {
-                        LightText(
-                            text = readableText(add.text),
+                        MarkdownText(
+                            markdown = readableText(add.text),
                             variant = LightTextVariant.Heading,
                             modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
                         )

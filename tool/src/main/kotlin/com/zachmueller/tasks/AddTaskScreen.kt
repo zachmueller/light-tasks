@@ -513,13 +513,13 @@ private fun TaskForm(
                 .padding(horizontal = 1f.gridUnitsAsDp()),
         ) {
             // links read as text here; the editor gets the title as typed
-            FormRow("Title", readableText(draft.title).ifBlank { "Tap to type" }, onTitle)
+            FormRow("Title", plainText(readableText(draft.title)).ifBlank { "Tap to type" }, onTitle)
             FormRow("Project", projectValue(draft, lookups), viewModel::openProject)
             FormRow("Due", draft.due?.let { formatDueChoice(it, LocalDate.now()) } ?: NOT_SET, viewModel::openDue)
             FormRow("Priority", draft.priority?.let(::priorityName) ?: NOT_SET, viewModel::openPriority)
             if (showAssignee) FormRow("Assignee", assigneeValue(draft, lookups), viewModel::openAssignee)
             FormRow("Labels", draft.labels.joinToString(", ").ifEmpty { "None" }, viewModel::openLabels)
-            FormRow("Description", readableText(draft.description).ifBlank { "None" }, onDescription, maxLines = 2)
+            FormRow("Description", plainText(readableText(draft.description), blocks = true).ifBlank { "None" }, onDescription, maxLines = 2)
         }
         LightBottomBar(
             items = listOf(

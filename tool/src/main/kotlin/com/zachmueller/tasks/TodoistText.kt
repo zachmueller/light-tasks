@@ -10,7 +10,8 @@ import java.util.Locale
  *
  * Links can't be opened on the phone, so a markdown link shows as its readable text with
  * [LINK_MARK] touching it: `Read [the spec](https://…) first` → `Read the spec↗ first`.
- * Bare URLs are left exactly as typed. Other markdown (bold, italics…) is left alone too.
+ * Bare URLs are left exactly as typed. [readableText] leaves other markdown (bold, italics…) in
+ * place; [styledText] then turns it into styles (or [plainText] just drops its syntax).
  */
 
 /** Put right after a link's text, with no space, to show there's a link behind it. */
@@ -32,6 +33,156 @@ fun readableText(text: String): String {
         shown + LINK_MARK
     }
 }
+
+/** An inline style from markdown emphasis. */
+enum class Emphasis { Bold, Italic, Strikethrough, Code }
+
+/** [style] on [text]'s characters from [start] (inclusive) to [end] (exclusive). */
+data class StyledSpan(val start: Int, val end: Int, val style: Emphasis)
+
+/** Text with its markdown syntax removed, and where each style applies. */
+data class StyledText(val text: String, val spans: List<StyledSpan> = emptyList())
+
+/**
+ * Inline markdown, earliest match first; at one position the first alternative wins:
+ * 1 `code`, 2 ~~strike~~, 3 ***bold italic***, 4 **bold**, 5 __bold__, 6 *italic*, 7 _italic_.
+ * Emphasis needs text right inside its markers (`5 * 3 * 2` stays as is) and stays on one line.
+ * Underscores don't count inside a word, so `snake_case_name` stays as is.
+ */
+private val INLINE_MARKDOWN = Regex(
+    listOf(
+        """`([^`\n]+)`""",
+        """~~(?=\S)([^\n]*?\S)~~""",
+        """\*\*\*(?=\S)([^\n]*?\S)\*\*\*""",
+        """\*\*(?=\S)([^\n]*?\S)\*\*""",
+        """(?<![\p{L}\p{N}_])__(?=\S)([^\n]*?\S)__(?![\p{L}\p{N}_])""",
+        """\*(?=[^\s*])([^\n]*?[^\s*])\*(?!\*)""",
+        """(?<![\p{L}\p{N}_])_(?=[^\s_])([^\n]*?[^\s_])_(?![\p{L}\p{N}_])""",
+    ).joinToString("|"),
+)
+
+private val INLINE_STYLES: List<Set<Emphasis>> = listOf(
+    setOf(Emphasis.Code),
+    setOf(Emphasis.Strikethrough),
+    setOf(Emphasis.Bold, Emphasis.Italic),
+    setOf(Emphasis.Bold),
+    setOf(Emphasis.Bold),
+    setOf(Emphasis.Italic),
+    setOf(Emphasis.Italic),
+)
+
+// line-level markdown, read only in descriptions and comments ([styledText]'s `blocks`)
+private val CODE_FENCE = Regex("""^\s*(```|~~~).*$""")
+private val HEADING = Regex("""^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$""")
+private val BULLET = Regex("""^(\s*)[-*+]\s+""")
+private val QUOTE = Regex("""^\s{0,3}>\s?""")
+
+/** Shown in place of a `-`, `*` or `+` list marker. */
+internal const val BULLET_MARK = "•"
+
+// `\*` etc. is a literal character: swapped for a private-use stand-in while parsing, then back
+private const val ESCAPABLE = """\`*_~#>[]()+-"""
+private const val ESCAPE_BASE = '\uE000'
+
+private fun isEscapeStandIn(c: Char) = c in ESCAPE_BASE..<ESCAPE_BASE + ESCAPABLE.length
+
+private fun hideEscapes(text: String): String {
+    if ('\\' !in text) return text
+    val out = StringBuilder(text.length)
+    var i = 0
+    while (i < text.length) {
+        val next = text.getOrNull(i + 1)
+        val index = if (text[i] == '\\' && next != null) ESCAPABLE.indexOf(next) else -1
+        if (index >= 0) {
+            out.append(ESCAPE_BASE + index)
+            i += 2
+        } else {
+            out.append(text[i])
+            i++
+        }
+    }
+    return out.toString()
+}
+
+// one character for one, so the spans still line up
+private fun restoreEscapes(text: String): String =
+    if (text.none(::isEscapeStandIn)) text
+    else String(CharArray(text.length) { i -> text[i].let { if (isEscapeStandIn(it)) ESCAPABLE[it - ESCAPE_BASE] else it } })
+
+/**
+ * [markdown] as styled text: emphasis and `code` become [StyledSpan]s and their markers go.
+ * With [blocks] (descriptions and comments, not titles) lines are read too: `# Heading` → bold
+ * text, `- item` → `• item`, `> quote` → italic text, and code fences are dropped (the lines in
+ * between are code, as typed). Anything else, links included (see [readableText]), is unchanged.
+ */
+fun styledText(markdown: String, blocks: Boolean = false): StyledText {
+    val source = hideEscapes(markdown)
+    val out = StringBuilder()
+    val spans = mutableListOf<StyledSpan>()
+
+    fun appendInline(text: String) {
+        var last = 0
+        for (match in INLINE_MARKDOWN.findAll(text)) {
+            out.append(text, last, match.range.first)
+            val group = (1..INLINE_STYLES.size).first { match.groups[it] != null }
+            val inner = match.groupValues[group]
+            val styles = INLINE_STYLES[group - 1]
+            val start = out.length
+            // nothing inside `code` is markdown
+            if (Emphasis.Code in styles) out.append(inner) else appendInline(inner)
+            styles.forEach { spans += StyledSpan(start, out.length, it) }
+            last = match.range.last + 1
+        }
+        out.append(text, last, text.length)
+    }
+
+    if (!blocks) {
+        appendInline(source)
+    } else {
+        var inFence = false
+        var first = true
+        for (line in source.split('\n')) {
+            if (CODE_FENCE.matches(line)) {
+                inFence = !inFence
+                continue
+            }
+            if (!first) out.append('\n')
+            first = false
+            val start = out.length
+            // a heading's or quote's style covers its whole line, on top of what's inside it
+            val lineStyle: Emphasis? = when {
+                inFence -> {
+                    out.append(line)
+                    Emphasis.Code
+                }
+                HEADING.matches(line) -> {
+                    appendInline(HEADING.matchEntire(line)!!.groupValues[1])
+                    Emphasis.Bold
+                }
+                QUOTE.containsMatchIn(line) -> {
+                    appendInline(line.replaceFirst(QUOTE, ""))
+                    Emphasis.Italic
+                }
+                else -> {
+                    val bullet = BULLET.find(line)
+                    if (bullet != null) {
+                        out.append(bullet.groupValues[1]).append(BULLET_MARK).append(' ')
+                        appendInline(line.substring(bullet.range.last + 1))
+                    } else {
+                        appendInline(line)
+                    }
+                    null
+                }
+            }
+            if (lineStyle != null) spans += StyledSpan(start, out.length, lineStyle)
+        }
+    }
+    val kept = spans.filter { it.end > it.start }.sortedWith(compareBy({ it.start }, { it.end }))
+    return StyledText(restoreEscapes(out.toString()), kept)
+}
+
+/** [markdown] with its emphasis (and, with [blocks], line) syntax dropped: for plain-text places. */
+fun plainText(markdown: String, blocks: Boolean = false): String = styledText(markdown, blocks).text
 
 /**
  * Todoist's own rule: a task whose title starts with this can't be completed. Its apps hide the

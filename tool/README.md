@@ -13,8 +13,8 @@ A minimal Todoist client for the Light Phone III. Tool id `com.zachmueller.tasks
 2. **Add a task** from the **+** in the bottom bar: type the title, then pick project/section,
    due date (time, repeat), priority, assignee, labels and description on a form. Todoist still reads
    the title with quick add ("Buy milk tomorrow 5pm"); picks win. Works offline (see below).
-3. **Task detail**: tap a task to see its due date (and repeat pattern), priority, project,
-   labels, description and comments, with **Reschedule** (calendar) and **Complete** (LightOS's triangle confirm icon)
+3. **Task detail**: tap a task to see its description (right under the title), due date (and
+   repeat pattern), priority, project, labels and comments, with **Reschedule** (calendar) and **Complete** (LightOS's triangle confirm icon)
    in the bottom bar (no Complete for a `* ` task, see below), and a **pencil** (top right) to edit
    everything the add form sets (see Editing tasks). Works offline (comments as of the task's last visit).
 4. **Projects** from the folder on the right of the bottom bar: every active project, then all
@@ -226,7 +226,7 @@ phone, so show them as readable text instead of raw markdown.
   no space: `Read [the spec](https://…) first` → `Read the spec↗ first`. Image links
   (`![alt](url)`) read the same; an empty `[](url)` shows the url. Not tappable.
 - **Bare URLs** (`https://…` not in a markdown link) are left exactly as typed. Other markdown
-  (bold, italics) is left alone too.
+  is shown styled (see Markdown formatting).
 - **Comments, detail screen only**: a COMMENTS section under the description lists each
   comment, oldest first: when it was posted ("Yesterday, 4:05 PM"), its text (links cleaned as
   above) and, if it has one, its attachment's file name as "Attached: Receipt.pdf". A link
@@ -250,6 +250,40 @@ phone, so show them as readable text instead of raw markdown.
 - Cache: `comments_json` in DataStore, task id → its comments (an empty list is kept too, so an
   offline revisit shows nothing rather than a message). The 200 most recently opened tasks are
   kept; older ones drop.
+
+## Markdown formatting (built 2026-12-09)
+
+Goal: Todoist stores titles, descriptions and comments as markdown; show it the way Todoist
+does instead of with its syntax.
+
+### Behavior
+
+- **Styled** wherever Tasks draws the text itself: Upcoming and REMINDERS rows, project rows,
+  NOT SYNCED rows, the detail screen's title, description and comments, and a queued add's screen.
+  - `**bold**` / `__bold__` → bold, `*italic*` / `_italic_` → italic, `***both***` → both,
+    `~~struck~~` → struck through, `` `code` `` → monospace. They nest (`**very _much_**`).
+  - Markers need text right inside them, as in Todoist: `5 * 3 * 2`, `** x **` and
+    `snake_case_name` stay as typed. Emphasis never spans lines. `\*` is a literal `*`.
+  - Descriptions and comments (not titles) also read lines: `# Heading` → bold line,
+    `- item` / `* item` / `+ item` → `• item` (indent kept), `> quote` → italic line, and code
+    fences (```` ``` ````) are dropped, with the lines between them shown in monospace.
+    Numbered lists are left as typed.
+- **Plain text** (the syntax dropped, nothing styled) where only a plain string fits: reminder
+  and snooze alerts, and the Title / Description rows of the New task and Edit task forms.
+- **Editing** still shows and saves the raw markdown: the title and description editors open
+  with the text as Todoist has it.
+- Links read as before (text + ↗), and their text can be styled too (`**[spec](…)**`).
+
+### How it's built
+
+- `styledText()` / `plainText()` in `TodoistText.kt` (pure, unit-tested in MarkdownTest): one
+  regex for inline emphasis, applied recursively, plus a line pass for `blocks`. The result is
+  the text without markers and a list of `StyledSpan`s.
+- `MarkdownText.kt`: `LightText` takes only a `String`, so styled text is drawn with Compose's
+  `BasicText` and an `AnnotatedString`, using the same theme typography (scaled to the screen as
+  `LightText` scales it) and colours. Text with no styles still goes through `LightText`.
+- The `* ` uncompletable prefix is removed before parsing, so it's never read as a bullet or
+  italics.
 
 ## Browsing projects (built 2026-12-07)
 
@@ -377,7 +411,8 @@ sent to Todoist once it's reachable again.
     **REMOVE**, so the typed text is never lost.
   - **Completes** are dropped. A 404 (the task was deleted elsewhere) counts as done.
 - **When the queue is sent**, oldest first:
-  - on every refresh (opening Tasks, returning to the list);
+  - on every refresh (opening Tasks, returning to the list; something waiting to send skips
+    the 1-minute refresh throttle);
   - when the phone gets a connection back while Tasks is open;
   - from a one-off background job, enqueued whenever something is queued. WorkManager retries it
     with backoff until the queue is through, so it goes even if Tasks is closed;
@@ -429,6 +464,14 @@ The phone has no Todoist app, so this tool is the only way they reach it.
   - **Snooze** drops the pin and re-fires (buzz + open + pin) later.
   - **Reschedule** moves the task in Todoist and drops the pin (see Rescheduling).
   - A pin also goes when the task is completed or deleted elsewhere (noticed on the next sync).
+  - **Repeating tasks** don't close when completed: Todoist moves them to their next date. So
+    a pin also goes once Todoist has the task at a different due date or time than when its
+    reminder (or snooze) was set: completed for today, or rescheduled, elsewhere. On the phone,
+    Reschedule and a due date edit already drop the pin, so this matches.
+  - A reminder that newly pins always triggers a fetch (even within the refresh throttle), so
+    a task done elsewhere since its reminder fired leaves REMINDERS straight away.
+  - Pins from before 2026-12-09 don't know their date, so only completion/deletion clears
+    them (or Dismiss).
 - **Snooze length**, a setting:
   - **Ask each time** (default): choose 15 min / 1 hour / tomorrow 9:00 AM.
   - **Always 15 minutes**.
@@ -458,13 +501,22 @@ Tasks does **not** request notification permission yet; see the LightOS 592 limi
 ### How it's built
 
 - `lighttool.toml`: `capabilities = ["alerts"]`. `POST_NOTIFICATIONS` is not requested yet (see below).
-- **Alert ids carry their own data** (`Reminders.kt`): `r|<reminder>|<task>|<fireAt>` for
-  reminders and `s|<task>|<fireAt>` for snoozes. A fired alert can be handled without a lookup,
-  even after process death or a reboot, because the ids live in the SDK's alert store.
+- **Alert ids carry their own data** (`Reminders.kt`): `r|<reminder>|<task>|<fireAt>|<due>` for
+  reminders and `s|<task>|<fireAt>|<due>` for snoozes, `<due>` being the task's `due.date` when
+  the alert was set (empty if none). A fired alert can be handled without a lookup, even after
+  process death or a reboot, because the ids live in the SDK's alert store.
+  - The due date has to travel in the id: by the time Tasks opens to pin a fired alert, a
+    background sync may already have fetched the task at its next date.
+  - Ids without `<due>` (older builds) still parse, with the date unknown. "Already fired"
+    is matched without `<due>` (`firedKey`), so a reminder doesn't fire again just because its
+    task moved, or because the id format changed.
+  - The pin keeps the alert's date as `firedDue`. `occurrencePassed()` compares it with the
+    task's latest due (as parsed dates, so formatting doesn't matter). Pinning skips an alert whose
+    task was already fetched at another date after the alert fired.
 - **Sync** (`ReminderSync.kt`) runs after every successful list refresh and from the periodic
   `@LightJob("sync-reminders")`. It fetches reminders, computes fire times, schedules new
-  alerts and cancels stale *future* ones, and drops pins for tasks completed or deleted
-  elsewhere. A late reminder (< 3 h) is scheduled at its past time, and the SDK delivers it
+  alerts and cancels stale *future* ones, and drops pins for tasks completed, deleted or
+  moved on elsewhere. A late reminder (< 3 h) is scheduled at its past time, and the SDK delivers it
   immediately.
 - **Firing**:
   1. `ToolEntryPoint.onAlert` has no context, so it only raises `ReminderAlertSignal` and
@@ -509,7 +561,8 @@ later LightOS. When it is, add the request back:
 | `TodoistModels.kt` | The few task fields the tool uses; unknown fields are ignored. |
 | `TodoistUpcoming.kt` | Pure, Android-free grouping/sorting and due/priority formatting (unit-tested). |
 | `ProjectsScreen.kt` / `ProjectTasks.kt` / `FolderIcon.kt` | Projects: the project list and a project's tasks; pure grouping (unit-tested); the bottom-bar folder. |
-| `TodoistText.kt` | Pure: markdown links → readable text + ↗, task titles (`* ` hidden) and ○ / ⊘ markers, and comments for the detail screen (unit-tested). |
+| `TodoistText.kt` | Pure: markdown links → readable text + ↗, markdown emphasis → styled spans or plain text, task titles (`* ` hidden) and ○ / ⊘ markers, and comments for the detail screen (unit-tested). |
+| `MarkdownText.kt` | `LightText` for markdown: styled spans drawn with `BasicText` in the theme's typography. |
 | `TaskListRow.kt` | A task row in Upcoming or a project: the ○ / ● / ⊘ mark as its own button, then the text. |
 | `TaskDetailScreen.kt` | Task detail (fetches its comments): the ○ heading button (as on a row), the pencil (Edit task), RESCHEDULE and COMPLETE (queued; none for a `* ` task), plus SNOOZE / DISMISS for pinned tasks, or UNDO for a completion not yet synced; returns a `TaskDetailResult`. |
 | `Reschedule.kt` / `CalendarIcon.kt` | Pure: the moved due date and the Sync `item_update` (unit-tested); the calendar icon. |
@@ -525,8 +578,16 @@ Behavior worth knowing:
 
 - **Token**: entered once on first launch (password field). A 401/403 clears it and re-prompts.
   Stored encrypted (see Token storage below).
-- **Refresh**: on every return to the screen (not when coming back from the editor).
-  The title shows "Upcoming…" while a refresh is running.
+- **Refresh**: on opening Tasks and on every return to the Upcoming screen (not when coming
+  back from the editor), except within **1 minute** of the last successful fetch (built
+  2026-12-09). That fetch can be this screen's or the background sync's; if it was the
+  background sync's, its cached copy is shown instead. The time is kept in DataStore
+  (`last_fetch_millis`), so it holds across a cold start too.
+  - Not throttled: anything queued (add, complete, reschedule, edit, from Upcoming or
+    Projects) refreshes at once, as before. So does a queue still waiting to be sent, a newly
+    pinned reminder, the phone coming back online, and a token change.
+  - `refreshDueOnShow()` in `TasksViewModel.kt` is the rule (unit-tested in RefreshThrottleTest).
+  - The title shows "Upcoming…" while a refresh is running.
 
 ### Todoist API notes (verified July 2026)
 
@@ -646,6 +707,17 @@ Sources: [Todoist authorization docs](https://developer.todoist.com/api/v1/autho
    adb shell am start -n com.zachmueller.tasks/com.thelightphone.sdk.LightActivity
    ```
 
+   On LightOS 610 (2026-12-08) Tool Manager connects over **USB** instead: plugged in, it opens
+   a USB network link and serves plain HTTP on port 54448 (it shows
+   `http://lightphone-XXXX.local:54448` and a pairing code, which `uploadTool` doesn't need). It's
+   the same signed API, so upload with the tether address and the key LightOS logs:
+
+   ```bash
+   K=$(adb logcat -d -s DeviceServices:D | grep -o 'tool_manager.*#[0-9a-f]\{64\}' | tail -1 | sed 's/.*#//')
+   IP=$(adb logcat -d -s TetherHttpServer:I | grep -o 'Serving http://[^ ]* on [0-9.]*' | tail -1 | awk '{print $NF}')
+   ./gradlew :tool:uploadTool -Pdevice.ip=$IP -Pdevice.port=54448 -Pdevice.scheme=http -Pdevice.token="$K"
+   ```
+
 3. On first launch, enter the token. It persists across restarts, encrypted (see Token storage).
 
 ## Tests
@@ -679,6 +751,12 @@ with reschedules, a moved task leaving its project, the Sync commands (order, st
 refused labels ignored, and the form's back / Discard / SAVE rules. Plus priority on the add form.
 And tasks assigned to others: hidden from Upcoming (pins too, by their latest copy), unassigned
 and own tasks kept, nothing hidden while the user's id is unknown, and a queued reassignment.
+And markdown: each emphasis style, nesting, code taken literally, markers left as typed (spaced,
+intraword underscores, multi-line), escapes, links inside emphasis, and description lines
+(headings, bullets, quotes, code fences). And reminder pins moving on: due dates in alert ids
+(older ids still parse), fired matching without the date, and `occurrencePassed()` (a repeating
+task's next date, a new time, the same moment written differently, an unknown date). And the
+1-minute refresh throttle.
 
 ## History
 

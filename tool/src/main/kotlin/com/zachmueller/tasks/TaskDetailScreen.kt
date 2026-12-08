@@ -368,6 +368,15 @@ class TaskDetailScreen(
                             .padding(horizontal = 1f.gridUnitsAsDp()),
                     ) {
                         DetailHeading(task, state.completionPending, onMarkTap = ::tapMark)
+                        // right under the title, as in Todoist
+                        if (task.description.isNotBlank()) {
+                            MarkdownText(
+                                markdown = readableText(task.description),
+                                variant = LightTextVariant.Copy,
+                                blocks = true,
+                                modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
+                            )
+                        }
                         if (state.completionPending) DetailLine("Status", COMPLETION_PENDING_STATUS)
                         detailLines(
                             task,
@@ -377,13 +386,6 @@ class TaskDetailScreen(
                             assigneeName = task.assigneeId?.let { assigneeValue(TaskDraft(assigneeId = it), lookups) },
                         ).forEach { (label, value) ->
                             DetailLine(label, value)
-                        }
-                        if (task.description.isNotBlank()) {
-                            LightText(
-                                text = readableText(task.description),
-                                variant = LightTextVariant.Copy,
-                                modifier = Modifier.padding(top = 1f.gridUnitsAsDp(), bottom = 1f.gridUnitsAsDp()),
-                            )
                         }
                         Comments(state.comments)
                     }
@@ -464,8 +466,8 @@ private fun DetailHeading(task: TodoistTask, completionPending: Boolean, onMarkT
                 // the padding is inside the click area: a bigger target than the glyph
                 .padding(end = 0.5f.gridUnitsAsDp(), bottom = 0.4f.gridUnitsAsDp()),
         )
-        LightText(
-            text = taskTitle(task.content),
+        MarkdownText(
+            markdown = taskTitle(task.content),
             variant = LightTextVariant.Heading,
             strikethrough = completionPending,
             lighten = completionPending,
@@ -599,7 +601,7 @@ private fun Comments(state: CommentsState) {
     (state as CommentsState.Loaded).comments.forEach { comment ->
         Column(modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp())) {
             comment.posted?.let { LightText(text = it, variant = LightTextVariant.Detail, lighten = true) }
-            if (comment.text.isNotBlank()) LightText(text = comment.text, variant = LightTextVariant.Copy)
+            if (comment.text.isNotBlank()) MarkdownText(markdown = comment.text, variant = LightTextVariant.Copy, blocks = true)
             // a name only: attachments can't be opened from the phone
             comment.attachment?.let {
                 LightText(text = "$ATTACHMENT_PREFIX$it", variant = LightTextVariant.Copy, lighten = true)

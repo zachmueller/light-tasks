@@ -14,7 +14,8 @@ import com.thelightphone.sdk.ui.lightClickable
  * A task row in Upcoming or a project: [mark] (○ / ● / ⊘, see [completionMark]) on the left as its
  * own button when [onMarkTap] is set, like Todoist's checkbox, then [text]; tapping the text (or a
  * mark that isn't a button) runs [onClick]. Long text wraps under itself, not under the mark.
- * [completionPending] strikes the text through and lightens it.
+ * [text] may hold markdown emphasis, shown styled (see [MarkdownText]). [completionPending] strikes
+ * the text through and lightens it.
  */
 @Composable
 fun TaskListRow(
@@ -37,8 +38,8 @@ fun TaskListRow(
                     .padding(end = 0.5f.gridUnitsAsDp()),
             )
         }
-        LightText(
-            text = text,
+        MarkdownText(
+            markdown = text,
             variant = LightTextVariant.Copy,
             strikethrough = completionPending,
             lighten = completionPending,

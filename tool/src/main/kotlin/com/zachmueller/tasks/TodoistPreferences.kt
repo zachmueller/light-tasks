@@ -1,5 +1,6 @@
 package com.zachmueller.tasks
 
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 
 /**
@@ -19,6 +20,12 @@ internal object TodoistPreferences {
 
     /** JSON-encoded cache of the last successful Upcoming fetch (for offline). */
     val TASKS_JSON = stringPreferencesKey("tasks_json")
+
+    /**
+     * When the fetch behind [TASKS_JSON] was made (epoch millis), by the home screen or the
+     * background sync: Upcoming doesn't refetch on showing again within [REFRESH_THROTTLE] of it.
+     */
+    val LAST_FETCH_MILLIS = longPreferencesKey("last_fetch_millis")
 
     /** JSON-encoded project id → name map; superseded by [LOOKUPS_JSON], read only as a fallback. */
     val PROJECT_NAMES_JSON = stringPreferencesKey("project_names_json")
